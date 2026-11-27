@@ -38448,5 +38448,43 @@ log('v1 aktif - #stockDate bisa diubah (simpan & edit), prefill tanggal tersimpa
 })();
 </script>
 <!-- ============ AKHIR [SRDATE] v1 ============ -->
+
+
+<!-- ============ [SRNOTE] v1 — PEMATI NOTIF PENGUMUMAN BLOK (SR13/SRDATE) ============ -->
+<!-- Tempel PALING BAWAH di index.html, SETELAH semua blok lain (sebelum </body>).
+     Tugas: membuang toast pengumuman yang muncul tiap halaman dibuka:
+       - toast SR13   (elemen dengan atribut data-sr13="1")
+       - toast SRDATE (elemen dengan atribut data-srdate="1")
+     Tidak menyentuh fungsi apa pun - hanya menyembunyikan pengumuman.
+     Fitur SR13/SRDATE tetap jalan normal. -->
+<script>
+(function(){
+  'use strict';
+  if (window.__SRNOTE_V1) { try{ console.log('[SRNOTE] v1 sudah aktif - lewati'); }catch(e){} return; }
+  window.__SRNOTE_V1 = true;
+  var PILIH = '[data-sr13="1"], [data-srdate="1"]';
+  function sapu(){
+    try{
+      var s = document.querySelectorAll(PILIH);
+      for (var i = 0; i < s.length; i++){
+        if (s[i].parentNode) { s[i].parentNode.removeChild(s[i]); }
+      }
+    }catch(e){}
+  }
+  sapu();
+  /* jaga-jaga: kalau toast dibuat belakangan, sapu terus selama 6 detik */
+  var hitung = 0;
+  var iv = setInterval(function(){
+    sapu();
+    if (++hitung >= 20) { clearInterval(iv); }
+  }, 300);
+  window.__SRNOTE_CEK = function(){
+    return { versi: 'v1', sisaToast: document.querySelectorAll(PILIH).length };
+  };
+  try{ console.log('[SRNOTE v1] notif pengumuman blok dimatikan; cek __SRNOTE_CEK()'); }catch(e){}
+})();
+</script>
+<!-- ============ AKHIR [SRNOTE] v1 ============ -->
+
 </body>
 </html>
