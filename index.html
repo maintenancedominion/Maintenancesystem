@@ -38485,6 +38485,1459 @@ log('v1 aktif - #stockDate bisa diubah (simpan & edit), prefill tanggal tersimpa
 })();
 </script>
 <!-- ============ AKHIR [SRNOTE] v1 ============ -->
+<!-- ============ [EVALUASI] v3 - PRESANSI + PENILAIAN (5 ASPEK + URAIAN SUB-ITEM) + REKAP + KONTRAK (HEAD ONLY) ============ -->
+<!-- Baru di v3: Penilaian diuraikan per sub-item (1.A s.d. 5.G, total 25 poin, skala 1-5)
+     dengan warna otomatis; skor aspek = rata-rata sub-item otomatis;
+     skor akhir = rata-rata 5 aspek. Aspek baru 5: K3 & Budaya 5R/5S.
+     PDF halaman 1 = Dasar & Aspek Evaluasi (uraian lengkap),
+     halaman 2 = Ringkasan Penilaian (5 aspek + rincian skor sub-item).
+     Tabel Supabase: presensi_teknisi, evaluasi_teknisi, kontrak_teknisi
+     (jalankan evaluasi_v2_sql.sql dulu, lalu evaluasi_v3_sql.sql).
+     Tanpa evaluasi_v3_sql.sql pun masih bisa jalan (mode kompatibilitas).
+     Semua menu hanya muncul untuk login role head. -->
+<script>
+(function(){
+'use strict';
+if (window.__EVALUASI_V3) { try{ console.log('[EVALUASI] v3 sudah aktif - lewati'); }catch(e){} return; }
+window.__EVALUASI_V3 = true;
+
+function log(){ try{ console.log.apply(console, ['[EVALUASI]'].concat([].slice.call(arguments))); }catch(e){} }
+function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function BULAN(){ return ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember']; }
+function todayISO(){ var d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function monthNow(){ return todayISO().slice(0,7); }
+function periodeLabel(k){ if(!k||k.length<7) return (k||'-'); var p=k.split('-'); var i=parseInt(p[1],10)-1; return (BULAN()[i]||'?')+' '+p[0]; }
+function fmtTgl(s){ if(!s) return '-'; var p=String(s).slice(0,10).split('-'); if(p.length!==3) return s; return parseInt(p[2],10)+' '+BULAN()[parseInt(p[1],10)-1]+' '+p[0]; }
+function monthRange(k){ var y=parseInt(k.slice(0,4),10), m=parseInt(k.slice(5,7),10); var akhir=new Date(y,m,0).getDate(); return { awal:k+'-01', akhir:k+'-'+String(akhir).padStart(2,'0') }; }
+function shiftISO(iso, hari){ var p=String(iso).slice(0,10).split('-'); var d=new Date(parseInt(p[0],10),parseInt(p[1],10)-1,parseInt(p[2],10)); d.setDate(d.getDate()+hari); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function daysBetween(a,b){ var pa=String(a).slice(0,10).split('-'), pb=String(b).slice(0,10).split('-'); var da=new Date(pa[0],pa[1]-1,pa[2]), db=new Date(pb[0],pb[1]-1,pb[2]); return Math.round((db-da)/86400000); }
+function fmtRentang(t1,t2){ var a=String(t1||'').slice(0,10); var b=String(t2||'').slice(0,10); if(!b||b===a) return fmtTgl(a); return fmtTgl(a)+' - '+fmtTgl(b); }
+var KONTRAK_INGAT_HARI=30;
+function headOk(){ try{ if (typeof isHead==='function') return !!isHead(); }catch(e){} return !!(window.currentUser && window.currentUser.role==='head'); }
+function toastOk(m){ try{ showToast(m,'success'); }catch(e){ log(m); } }
+function toastErr(m){ try{ showToast(m,'error'); }catch(e){ log('ERR: '+m); } }
+
+/* ---------- CSS ---------- */
+(function css(){
+  var st=document.createElement('style'); st.id='evaluasiV1Style';
+  st.textContent =
+    '.evv1-modal{position:fixed;inset:0;z-index:55;background:#f1f5f9;overflow-y:auto;}' +
+    '.evv1-topbar{position:sticky;top:0;background:#f1f5f9;padding:12px 16px;display:flex;align-items:center;gap:10px;border-bottom:1px solid #e2e8f0;z-index:5;}' +
+    '.evv1-back{width:36px;height:36px;border-radius:12px;background:#fff;border:none;font-size:16px;cursor:pointer;flex-shrink:0;}' +
+    '.evv1-t1{font-weight:700;color:#1e293b;font-size:14px;}' +
+    '.evv1-t2{font-size:10px;color:#94a3b8;}' +
+    '.evv1-gold{background:#d4af37;color:#1e293b;border:none;border-radius:12px;padding:9px 14px;font-weight:700;font-size:12px;cursor:pointer;}' +
+    '.evv1-ghost{background:#fff;color:#334155;border:1px solid #e2e8f0;border-radius:12px;padding:8px 12px;font-weight:600;font-size:11px;cursor:pointer;}' +
+    '.evv1-wrap{max-width:780px;margin:0 auto;padding:14px 16px 44px;}' +
+    '.evv1-card{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:14px;margin-bottom:12px;}' +
+    '.evv1-h{font-weight:700;color:#1e293b;font-size:13px;margin:0 0 8px;}' +
+    '.evv1-lbl{font-size:10px;font-weight:600;color:#64748b;display:block;margin:8px 0 4px;}' +
+    '.evv1-in,.evv1-sel{width:100%;box-sizing:border-box;border:1px solid #e2e8f0;border-radius:10px;padding:8px 10px;font-size:13px;background:#fff;color:#1e293b;}' +
+    '.evv1-seg{display:flex;flex-wrap:wrap;gap:6px;}' +
+    '.evv1-seg button{border:1px solid #e2e8f0;background:#fff;color:#334155;border-radius:10px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;}' +
+    '.evv1-seg button.on{background:#d4af37;border-color:#d4af37;color:#1e293b;}' +
+    '.evv1-skor{display:flex;gap:6px;margin-top:2px;}' +
+    '.evv1-skor button{flex:1;border:1px solid #e2e8f0;background:#fff;color:#334155;border-radius:10px;padding:8px 0;font-size:13px;font-weight:700;cursor:pointer;}' +
+    '.evv1-skor button.on{background:#1e293b;border-color:#1e293b;color:#d4af37;}' +
+    '.evv1-chip{display:inline-block;background:#f1f5f9;border:1px solid #e2e8f0;color:#334155;border-radius:999px;padding:3px 9px;font-size:10px;font-weight:600;margin:2px 3px 2px 0;}' +
+    '.evv1-akhir{background:linear-gradient(135deg,#0f172a,#1e293b);color:#fff;border-radius:14px;padding:12px 14px;display:flex;align-items:center;gap:12px;margin:12px 0;}' +
+    '.evv1-akhir .n{font-size:26px;font-weight:800;color:#d4af37;}' +
+    '.evv1-badge{display:inline-block;border-radius:999px;padding:3px 10px;font-size:10px;font-weight:700;}' +
+    '.evv1-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;}' +
+    '.evv1-tbl{width:100%;border-collapse:collapse;font-size:11px;background:#fff;}' +
+    '.evv1-tbl th{background:#f1f5f9;color:#475569;padding:7px 6px;border:1px solid #e2e8f0;text-align:left;white-space:nowrap;}' +
+    '.evv1-tbl td{padding:7px 6px;border:1px solid #e2e8f0;color:#1e293b;vertical-align:top;}' +
+    '.evv1-aksi{display:flex;gap:6px;flex-wrap:wrap;}' +
+    '.evv1-mini{border:none;border-radius:8px;padding:5px 9px;font-size:10px;font-weight:700;cursor:pointer;}' +
+    '.evv1-info{font-size:10px;color:#94a3b8;line-height:1.5;margin-top:4px;}' +
+    '.evv1-notif{background:#fff7ed;border:1px solid #fdba74;border-radius:14px;padding:10px 12px;margin-bottom:12px;}' +
+    '.evv1-notif .tt{font-weight:700;color:#c2410c;font-size:12px;margin-bottom:4px;}' +
+    '.evv1-notif .it{font-size:11px;color:#9a3412;line-height:1.7;}' +
+    '.evv1-dot{display:inline-block;margin-left:6px;background:#dc2626;color:#fff;border-radius:999px;font-size:9px;font-weight:700;padding:1px 6px;vertical-align:middle;}' +
+    '.evv1-lnk{background:none;border:none;padding:2px 0;color:#1d4ed8;font-size:10px;font-weight:700;cursor:pointer;text-decoration:underline;}' +
+    '.evv1-skor button.on.w1{background:#dc2626;border-color:#dc2626;color:#fff;}' +
+    '.evv1-skor button.on.w2{background:#d97706;border-color:#d97706;color:#fff;}' +
+    '.evv1-skor button.on.w3{background:#0ea5e9;border-color:#0ea5e9;color:#fff;}' +
+    '.evv1-skor button.on.w4{background:#16a34a;border-color:#16a34a;color:#fff;}' +
+    '.evv1-subtbl{width:100%;border-collapse:collapse;font-size:11px;background:#fff;margin-top:2px;}' +
+    '.evv1-subtbl td{border-bottom:1px solid #eef1f6;padding:7px 4px;color:#1e293b;vertical-align:middle;}' +
+    '.evv1-subtbl tr:last-child td{border-bottom:none;}';
+  document.head.appendChild(st);
+})();
+
+/* ---------- menu sidebar (head only) ---------- */
+function injectMenus(){
+  if (!headOk()) return false;
+  if (document.getElementById('menuEvalPresensi')) return true;
+  var nav = document.getElementById('sidebarNav') || document.querySelector('#sidebar nav');
+  if (!nav) return false;
+  var ref = null;
+  nav.querySelectorAll('.nav-item').forEach(function(el){
+    if (ref) return;
+    var t=(el.textContent||'').trim().toLowerCase();
+    if (t.indexOf('pengajuan progress')!==-1 || t.indexOf('serah terima')!==-1) ref=el;
+  });
+  if (!ref){ var all=nav.querySelectorAll('.nav-item'); if (all.length) ref=all[all.length-1]; }
+  if (!ref) return false;
+  var items=[
+    ['menuEvalPresensi','fa-solid fa-user-check','Presensi Anggota',openEvalPresensi],
+    ['menuEvalNilai','fa-solid fa-clipboard-check','Penilaian Bulanan',function(){ openEvalNilai(); }],
+    ['menuEvalRekap','fa-solid fa-table-list','Rekap Penilaian',openEvalRekap],
+    ['menuEvalKontrak','fa-solid fa-file-signature','Kontrak Anggota',openEvalKontrak]
+  ];
+  var last=ref;
+  items.forEach(function(it){
+    var el=ref.cloneNode(true);
+    el.id=it[0];
+    el.removeAttribute('onclick'); el.removeAttribute('data-page'); el.removeAttribute('data-menu');
+    el.classList.remove('active');
+    var ic=el.querySelector('i'); if(ic) ic.className=it[1];
+    var sp=el.querySelector('span'); if(sp) sp.textContent=it[2];
+    el.addEventListener('click',function(e){ e.preventDefault(); e.stopPropagation(); it[3](); });
+    last.parentNode.insertBefore(el, last.nextSibling); last=el;
+  });
+  log('menu sidebar terpasang (4 menu, head only)');
+  return true;
+}
+var evTries=0;
+(function evWait(){ if (injectMenus()){ setTimeout(function(){ try{ cekNotifKontrak(); }catch(e){} }, 2500); return; } if (++evTries<40) setTimeout(evWait,300); })();
+
+/* ---------- cache anggota ---------- */
+var evUsers=null;
+async function anggotaList(){
+  if (evUsers) return evUsers;
+  var res = await sb.from('users').select('id,name,role').in('role',['teknisi','head']).eq('active',true).order('name');
+  if (res.error){ toastErr('Gagal memuat anggota: '+res.error.message); evUsers=[]; return evUsers; }
+  evUsers = (res.data||[]).filter(function(u){ try{ return !(window.currentUser && u.id===window.currentUser.id); }catch(e){ return true; } });
+  return evUsers;
+}
+function anggotaById(id){ var l=evUsers||[]; for(var i=0;i<l.length;i++){ if(l[i].id===id) return l[i]; } return null; }
+
+/* ---------- modal chrome ---------- */
+function evModal(judul, sub, tombolKanan){
+  var m=document.createElement('div'); m.className='evv1-modal';
+  m.innerHTML =
+    '<div class="evv1-topbar">' +
+      '<button class="evv1-back">←</button>' +
+      '<div style="flex:1;min-width:0;"><div class="evv1-t1">'+esc(judul)+'</div><div class="evv1-t2">'+esc(sub)+'</div></div>' +
+      (tombolKanan||'') +
+    '</div>' +
+    '<div class="evv1-wrap"></div>';
+  document.body.appendChild(m);
+  m.querySelector('.evv1-back').onclick=function(){ m.remove(); };
+  return m;
+}
+
+/* ============================================================
+   KONTRAK ANGGOTA (HEAD ONLY) - DAFTAR, PENGINGAT, PERPANJANGAN
+   ============================================================ */
+var KONTRAK_SEDANG_NOTIF=false;
+async function kontrakList(){
+  var res=await sb.from('kontrak_teknisi').select('*').order('hingga',{ascending:true}).order('nama',{ascending:true});
+  if (res.error){ toastErr('Gagal memuat kontrak: '+res.error.message); return []; }
+  return res.data||[];
+}
+async function kontrakAktifFor(uid){
+  var res=await sb.from('kontrak_teknisi').select('*').eq('user_id',uid).order('hingga',{ascending:false});
+  if (res.error || !res.data) return null;
+  var today=todayISO();
+  var rows=res.data;
+  for (var i=0;i<rows.length;i++){ if (rows[i].status!=='tidak_diperpanjang' && rows[i].hingga>=today) return rows[i]; }
+  return null;
+}
+function kontrakStatus(c){
+  if (c.status==='tidak_diperpanjang') return { kode:'stop', label:'Tidak Diperpanjang', warna:'#dc2626' };
+  var sisa=daysBetween(todayISO(), c.hingga);
+  if (sisa<0) return { kode:'habis', label:'Kontrak Habis', warna:'#dc2626', sisa:sisa };
+  if (sisa<=KONTRAK_INGAT_HARI) return { kode:'warning', label:'Akan habis - sisa '+sisa+' hari', warna:'#d97706', sisa:sisa };
+  return { kode:'aktif', label:'Aktif', warna:'#16a34a', sisa:sisa };
+}
+function kontrakBadge(c){
+  var st=kontrakStatus(c);
+  return '<span class="evv1-badge" style="background:'+st.warna+'22;color:'+st.warna+';">'+esc(st.label)+'</span>';
+}
+function updateKontrakBadge(n){
+  var el=document.getElementById('menuEvalKontrak');
+  if (!el) return;
+  var old=el.querySelector('.evv1-dot'); if (old) old.remove();
+  if (n>0){
+    var d=document.createElement('span'); d.className='evv1-dot'; d.textContent=n;
+    el.appendChild(d);
+  }
+}
+async function cekNotifKontrak(paksa){
+  if (!headOk() || KONTRAK_SEDANG_NOTIF) return;
+  KONTRAK_SEDANG_NOTIF=true;
+  try{
+    var rows=await kontrakList();
+    var perhatian=[];
+    (rows||[]).forEach(function(c){
+      var st=kontrakStatus(c);
+      if (st.kode==='warning' || st.kode==='habis') perhatian.push(c.nama+' ('+(st.kode==='habis'?'habis':'sisa '+st.sisa+' hari')+')');
+    });
+    updateKontrakBadge(perhatian.length);
+    if (perhatian.length){
+      var msg='Kontrak perlu perhatian: '+perhatian.slice(0,3).join(', ')+(perhatian.length>3?' +'+(perhatian.length-3)+' lagi':'')+' - lihat menu Kontrak Anggota';
+      try{ showToast(msg,'error'); }catch(e){ log(msg); }
+    }
+  } finally { KONTRAK_SEDANG_NOTIF=false; }
+}
+
+function openEvalKontrak(){
+  if (!headOk()){ toastErr('Hanya Head Teknisi yang dapat mengakses menu ini'); return; }
+  var m=evModal('Kontrak Anggota','Daftar kontrak teknisi & pengingat '+(KONTRAK_INGAT_HARI)+' hari — Head Teknisi',
+    '<button class="evv1-gold" id="evKAdd">+ Kontrak Baru</button>');
+  m.querySelector('#evKAdd').onclick=function(){ openKontrakForm(m); };
+  var wrap=m.querySelector('.evv1-wrap');
+  wrap.innerHTML =
+    '<div id="evKNotif"></div>' +
+    '<div class="evv1-card"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">' +
+      '<div style="flex:1;min-width:170px;"><label class="evv1-lbl">Filter status</label>' +
+        '<select id="evKFilter" class="evv1-sel"><option value="">Semua status</option><option value="aktif">Aktif</option><option value="warning">Akan habis</option><option value="habis">Kontrak habis</option><option value="stop">Tidak diperpanjang</option></select></div>' +
+      '<button class="evv1-gold" id="evKMuat">Tampilkan</button></div></div>' +
+    '<div id="evKList"><p style="text-align:center;color:#94a3b8;font-size:12px;padding:18px 0;">Memuat…</p></div>';
+  m.querySelector('#evKMuat').onclick=function(){ loadKontrak(m); };
+  m.querySelector('#evKFilter').onchange=function(){ loadKontrak(m); };
+  loadKontrak(m);
+}
+
+async function loadKontrak(m){
+  var box=m.querySelector('#evKList'); if(!box) return;
+  var nbox=m.querySelector('#evKNotif'); if (nbox) nbox.innerHTML='';
+  box.innerHTML='<p style="text-align:center;color:#94a3b8;font-size:12px;padding:18px 0;">Memuat…</p>';
+  var rows=await kontrakList();
+  var ffilter=m.querySelector('#evKFilter')?m.querySelector('#evKFilter').value:'';
+  var perhatian=[];
+  rows.forEach(function(c){ var st=kontrakStatus(c); c._st=st; if (st.kode==='warning'||st.kode==='habis') perhatian.push({c:c,st:st}); });
+  updateKontrakBadge(perhatian.length);
+  if (nbox && perhatian.length){
+    var nh='<div class="evv1-notif"><div class="tt">Perhatian kontrak ('+perhatian.length+')</div><div class="it">';
+    perhatian.forEach(function(x){ nh+='- <b>'+esc(x.c.nama)+'</b>: '+esc(x.st.label)+' ('+fmtRentang(x.c.mulai,x.c.hingga)+')<br>'; });
+    nh+='</div></div>';
+    nbox.innerHTML=nh;
+  }
+  if (ffilter) rows=rows.filter(function(c){ return c._st.kode===ffilter; });
+  if (!rows.length){ box.innerHTML='<p style="text-align:center;color:#94a3b8;font-size:12px;padding:22px 0;">Tidak ada data kontrak'+(ffilter?' dengan filter ini':'')+' - klik "+ Kontrak Baru".</p>'; return; }
+  var html='<div class="evv1-card"><div class="evv1-h">Daftar kontrak — diurut dari yang paling dekat habis</div>' +
+    '<div class="evv1-scroll"><table class="evv1-tbl"><tr><th>Nama</th><th>Jabatan</th><th>Mulai</th><th>Hingga</th><th>Status</th><th>Aksi</th></tr>';
+  rows.forEach(function(c){
+    html+='<tr><td><b>'+esc(c.nama)+'</b>'+(c.catatan?'<br><span style="color:#94a3b8;font-size:10px;">'+esc(c.catatan)+'</span>':'')+'</td><td>'+esc(c.jabatan||'-')+'</td>' +
+      '<td style="white-space:nowrap;">'+fmtTgl(c.mulai)+'</td><td style="white-space:nowrap;">'+fmtTgl(c.hingga)+'</td>' +
+      '<td>'+kontrakBadge(c)+'</td>' +
+      '<td><div class="evv1-aksi">' +
+      '<button class="evv1-mini" style="background:#16a34a;color:#fff;" data-ext="'+c.id+'">Perpanjang</button>' +
+      '<button class="evv1-mini" style="background:#fee2e2;color:#b91c1c;" data-stop="'+c.id+'">Tidak Diperpanjang</button>' +
+      '<button class="evv1-mini" style="background:#1e293b;color:#fff;" data-ed="'+c.id+'">Edit</button>' +
+      '<button class="evv1-mini" style="background:#f1f5f9;color:#64748b;" data-del="'+c.id+'">Hapus</button>' +
+      '</div></td></tr>';
+  });
+  html+='</table></div><p class="evv1-info">Pengingat muncul otomatis saat aplikasi dibuka jika ada kontrak sisa \u2264'+KONTRAK_INGAT_HARI+' hari atau sudah habis. "Perpanjang" membuat kontrak baru; kontrak lama tetap tersimpan sebagai riwayat.</p></div>';
+  box.innerHTML=html;
+  box.querySelectorAll('[data-ext]').forEach(function(b){ b.onclick=function(){ var c=rows.find(function(x){ return x.id===b.getAttribute('data-ext'); }); if (c) openKontrakForm(m, null, c); }; });
+  box.querySelectorAll('[data-stop]').forEach(function(b){ b.onclick=async function(){
+    var c=rows.find(function(x){ return x.id===b.getAttribute('data-stop'); }); if (!c) return;
+    if (!confirm('Tandai kontrak '+c.nama+' ('+fmtRentang(c.mulai,c.hingga)+') sebagai TIDAK DIPERPANJANG?')) return;
+    var res=await sb.from('kontrak_teknisi').update({ status:'tidak_diperpanjang', updated_at:new Date().toISOString() }).eq('id',c.id);
+    if (res.error){ toastErr('Gagal: '+res.error.message); return; }
+    toastOk('Kontrak '+c.nama+' ditandai tidak diperpanjang'); loadKontrak(m);
+  }; });
+  box.querySelectorAll('[data-ed]').forEach(function(b){ b.onclick=function(){ var c=rows.find(function(x){ return x.id===b.getAttribute('data-ed'); }); if (c) openKontrakForm(m, c); }; });
+  box.querySelectorAll('[data-del]').forEach(function(b){ b.onclick=async function(){
+    var c=rows.find(function(x){ return x.id===b.getAttribute('data-del'); }); if (!c) return;
+    if (!confirm('Hapus data kontrak '+c.nama+' ('+fmtRentang(c.mulai,c.hingga)+')?')) return;
+    var res=await sb.from('kontrak_teknisi').delete().eq('id',c.id);
+    if (res.error){ toastErr('Gagal hapus: '+res.error.message); return; }
+    toastOk('Data kontrak dihapus'); loadKontrak(m);
+  }; });
+}
+
+function openKontrakForm(m, edit, perpanjangDari){
+  var f=document.createElement('div'); f.className='evv1-modal'; f.style.zIndex='60';
+  var judul, sub;
+  if (edit){ judul='Edit Kontrak'; sub=esc(edit.nama)+' - '+fmtRentang(edit.mulai,edit.hingga); }
+  else if (perpanjangDari){ judul='Perpanjang Kontrak'; sub=esc(perpanjangDari.nama)+' - kontrak lama: '+fmtRentang(perpanjangDari.mulai,perpanjangDari.hingga); }
+  else { judul='Kontrak Baru'; sub='Input periode kontrak anggota'; }
+  f.innerHTML =
+    '<div class="evv1-topbar">' +
+      '<button class="evv1-back">\u2190</button>' +
+      '<div style="flex:1;"><div class="evv1-t1">'+judul+'</div><div class="evv1-t2">'+sub+'</div></div>' +
+      '<button class="evv1-gold" id="evKSimpan">Simpan</button>' +
+    '</div>' +
+    '<div class="evv1-wrap">' +
+      '<div class="evv1-card">' +
+        '<label class="evv1-lbl">Nama anggota *</label><select id="evKNama" class="evv1-sel"></select>' +
+        '<label class="evv1-lbl">Jabatan *</label><select id="evKJab" class="evv1-sel">' +
+          ['Teknisi','IT','Maintenance Helper'].map(function(j){ return '<option>'+j+'</option>'; }).join('') + '</select>' +
+        '<label class="evv1-lbl">Mulai kontrak *</label><input type="date" id="evKMulai" class="evv1-in">' +
+        '<label class="evv1-lbl">Hingga kontrak *</label><input type="date" id="evKHingga" class="evv1-in">' +
+        '<label class="evv1-lbl">Catatan (boleh kosong)</label><input id="evKCat" class="evv1-in" placeholder="contoh: kontrak ke-2, hasil evaluasi baik" value="'+esc(edit?edit.catatan||'':'')+'">' +
+      '</div>' +
+      (perpanjangDari?'<p class="evv1-info">Kontrak lama tetap tersimpan sebagai riwayat. Status "Tidak Diperpanjang" pada kontrak lama tidak diubah otomatis - tandai manual di daftar jika perlu.</p>':'') +
+    '</div>';
+  document.body.appendChild(f);
+  f.querySelector('.evv1-back').onclick=function(){ f.remove(); };
+  var selNama=f.querySelector('#evKNama');
+  anggotaList().then(function(list){
+    (list||[]).forEach(function(u){ var o=document.createElement('option'); o.value=u.id; o.textContent=u.name; selNama.appendChild(o); });
+    var target=edit?edit.user_id:(perpanjangDari?perpanjangDari.user_id:null);
+    if (target) selNama.value=target;
+    if (edit && edit.nama && selNama.value!==target){
+      var o=document.createElement('option'); o.value=edit.user_id||''; o.textContent=edit.nama; selNama.appendChild(o); selNama.value=edit.user_id||'';
+    }
+  });
+  var selJab=f.querySelector('#evKJab');
+  if (edit && edit.jabatan){ selJab.value=edit.jabatan; }
+  else if (perpanjangDari && perpanjangDari.jabatan){ selJab.value=perpanjangDari.jabatan; }
+  f.querySelector('#evKMulai').value = edit?edit.mulai:(perpanjangDari?shiftISO(perpanjangDari.hingga,1):'');
+  f.querySelector('#evKHingga').value = edit?edit.hingga:'';
+  f.querySelector('#evKSimpan').onclick=async function(){
+    var btn=this; btn.disabled=true;
+    try{
+      var u=anggotaById(selNama.value);
+      if (!u && edit) u={ id:selNama.value, name:edit.nama };
+      if (!u){ toastErr('Pilih nama anggota dulu'); return; }
+      var mulai=f.querySelector('#evKMulai').value, hingga=f.querySelector('#evKHingga').value;
+      if (!mulai || !hingga){ toastErr('Tanggal mulai dan hingga kontrak wajib diisi'); return; }
+      if (hingga<mulai){ toastErr('Tanggal hingga tidak boleh sebelum tanggal mulai'); return; }
+      var rec={ user_id:u.id, nama:u.name, jabatan:selJab.value, mulai:mulai, hingga:hingga,
+        status:edit?(edit.status||'aktif'):'aktif', catatan:f.querySelector('#evKCat').value.trim()||null,
+        created_by:(window.currentUser&&window.currentUser.name)||'', updated_at:new Date().toISOString() };
+      var res;
+      if (edit) res=await sb.from('kontrak_teknisi').update(rec).eq('id',edit.id);
+      else res=await sb.from('kontrak_teknisi').insert(rec);
+      if (res.error){ toastErr('Gagal simpan: '+res.error.message); return; }
+      toastOk(edit?'Kontrak diperbarui':'Kontrak '+u.name+' tersimpan');
+      f.remove();
+      cekNotifKontrak();
+      if (m && m.isConnected) loadKontrak(m);
+    } finally { btn.disabled=false; }
+  };
+}
+
+/* ============================================================
+   HALAMAN 1: PRESENSI ANGGOTA
+   ============================================================ */
+var PRESENSI_JENIS=[['sakit','Sakit'],['ijin','Ijin'],['tukar_shift','Tukar Shift'],['tukar_off','Tukar Off'],['terlambat','Terlambat']];
+function jenisLabel(j){ for(var i=0;i<PRESENSI_JENIS.length;i++){ if(PRESENSI_JENIS[i][0]===j) return PRESENSI_JENIS[i][1]; } return j; }
+function jenisWarna(j){ return j==='sakit'?'#dc2626':(j==='ijin'?'#d97706':(j==='tukar_shift'?'#0ea5e9':(j==='tukar_off'?'#059669':'#7c3aed'))); }
+function tukarDetail(p){
+  var s='Dari '+esc(p.dari_shift||'-')+' ke '+esc(p.ke_shift||'-')+(p.tujuan?(' - '+esc(p.tujuan)):'');
+  if (p.partner_nama) s+='<br>Ditukar dengan: <b>'+esc(p.partner_nama)+'</b>';
+  return s;
+}
+
+function openEvalPresensi(){
+  if (!headOk()){ toastErr('Hanya Head Teknisi yang dapat mengakses menu ini'); return; }
+  var m = evModal('Presensi Anggota','Sakit / Ijin / Tukar Shift / Tukar Off / Terlambat — Head Teknisi',
+    '<button class="evv1-gold" id="evPreAdd">+ Input</button>');
+  m.querySelector('#evPreAdd').onclick=function(){ openEvalPresensiForm(m); };
+  var wrap=m.querySelector('.evv1-wrap');
+  wrap.innerHTML =
+    '<div class="evv1-card">' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">' +
+        '<div style="flex:1;min-width:130px;"><label class="evv1-lbl">Bulan</label><input type="month" id="evPreBulan" class="evv1-in" value="'+monthNow()+'"></div>' +
+        '<div style="flex:2;min-width:150px;"><label class="evv1-lbl">Anggota</label><select id="evPreNama" class="evv1-sel"><option value="">Semua anggota</option></select></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="evv1-card"><div id="evPreList"><p style="text-align:center;color:#94a3b8;font-size:12px;padding:18px 0;">Memuat…</p></div></div>';
+  anggotaList().then(function(list){
+    var sel=m.querySelector('#evPreNama');
+    (list||[]).forEach(function(u){ var o=document.createElement('option'); o.value=u.id; o.textContent=u.name; sel.appendChild(o); });
+    sel.onchange=function(){ muatPresensi(m); };
+    muatPresensi(m);
+  });
+  m.querySelector('#evPreBulan').onchange=function(){ muatPresensi(m); };
+}
+
+async function muatPresensi(m){
+  var box=m.querySelector('#evPreList'); if(!box) return;
+  var bulan=m.querySelector('#evPreBulan').value || monthNow();
+  var namaId=m.querySelector('#evPreNama').value;
+  var r=monthRange(bulan);
+  box.innerHTML='<p style="text-align:center;color:#94a3b8;font-size:12px;padding:18px 0;">Memuat…</p>';
+  /* ambil lebih lebar agar catatan berhari-hari yang dimulai bulan lalu tetap tampil, lalu saring overlap */
+  var q=sb.from('presensi_teknisi').select('*').gte('tanggal',shiftISO(r.awal,-62)).lte('tanggal',r.akhir).order('tanggal',{ascending:false}).order('created_at',{ascending:false});
+  if (namaId) q=q.eq('user_id',namaId);
+  var res=await q;
+  if (res.error){ box.innerHTML='<p style="text-align:center;color:#dc2626;font-size:12px;">Gagal: '+esc(res.error.message)+'</p>'; return; }
+  var rows=(res.data||[]).filter(function(p){ var b=p.tanggal_hingga||p.tanggal; return p.tanggal<=r.akhir && b>=r.awal; });
+  if (!rows.length){ box.innerHTML='<p style="text-align:center;color:#94a3b8;font-size:12px;padding:22px 0;">Belum ada catatan pada periode ini — klik "+ Input".</p>'; return; }
+  var html='<div class="evv1-scroll"><table class="evv1-tbl"><tr><th>Tanggal</th><th>Nama</th><th>Jenis</th><th>Rincian</th><th></th></tr>';
+  rows.forEach(function(p){
+    var det = p.jenis==='sakit' ? ('Surat dokter: <b>'+esc(p.surat_dokter==='ada'?'ADA':'TIDAK ADA')+'</b>'+(p.keterangan?(' — '+esc(p.keterangan)):'')+(p.foto_surat?' <button class="evv1-lnk" data-foto="'+esc(p.foto_surat)+'">Lihat surat</button>':''))
+            : (p.jenis==='tukar_shift'||p.jenis==='tukar_off') ? tukarDetail(p)
+            : p.jenis==='terlambat' ? esc(p.keterangan||'-')
+            : esc(p.keterangan||'-');
+    html += '<tr><td style="white-space:nowrap;">'+fmtRentang(p.tanggal,p.tanggal_hingga)+'</td><td>'+esc(p.nama)+'</td>' +
+            '<td><span class="evv1-badge" style="background:'+jenisWarna(p.jenis)+'22;color:'+jenisWarna(p.jenis)+';">'+esc(jenisLabel(p.jenis))+'</span></td>' +
+            '<td>'+det+'</td>' +
+            '<td><div class="evv1-aksi"><button class="evv1-mini" style="background:#1e293b;color:#fff;" data-ed="'+p.id+'">Edit</button>' +
+            '<button class="evv1-mini" style="background:#fee2e2;color:#b91c1c;" data-del="'+p.id+'">Hapus</button></div></td></tr>';
+  });
+  html+='</table></div>';
+  box.innerHTML=html;
+  box.querySelectorAll('[data-ed]').forEach(function(b){ b.onclick=function(){ var p=null; rows.forEach(function(x){ if(x.id===b.getAttribute('data-ed')) p=x; }); openEvalPresensiForm(m,p); }; });
+  box.querySelectorAll('[data-foto]').forEach(function(b){ b.onclick=function(){ window.open(b.getAttribute('data-foto'),'_blank'); }; });
+  box.querySelectorAll('[data-del]').forEach(function(b){ b.onclick=function(){ if(!confirm('Hapus catatan presensi ini?')) return; sb.from('presensi_teknisi').delete().eq('id',b.getAttribute('data-del')).then(function(r){ if(r.error) toastErr('Gagal hapus: '+r.error.message); else { toastOk('Catatan dihapus'); muatPresensi(m); } }); }; });
+}
+
+async function uploadFotoSurat(file, uid){
+  try{
+    var ext=(file.name.split('.').pop()||'jpg').toLowerCase();
+    var path='surat/'+uid+'-'+Date.now()+'.'+ext;
+    var up=await sb.storage.from('presensi-foto').upload(path, file, { upsert:false, contentType:file.type||'image/jpeg' });
+    if (up.error){ toastErr('Gagal upload foto: '+up.error.message); return null; }
+    var pub=sb.storage.from('presensi-foto').getPublicUrl(path);
+    return (pub && pub.data) ? pub.data.publicUrl : null;
+  }catch(e){ toastErr('Gagal upload foto: '+e.message); return null; }
+}
+
+async function cekBentrokPresensi(uid, mulai, hingga, excludeId){
+  var res=await sb.from('presensi_teknisi').select('*').eq('user_id',uid).gte('tanggal',shiftISO(mulai,-62)).lte('tanggal',hingga);
+  if (res.error) return [];
+  return (res.data||[]).filter(function(p){
+    if (excludeId && p.id===excludeId) return false;
+    var b=p.tanggal_hingga||p.tanggal;
+    return p.tanggal<=hingga && b>=mulai;
+  });
+}
+
+function openEvalPresensiForm(m, edit){
+  var f=document.createElement('div'); f.className='evv1-modal'; f.style.zIndex='60';
+  var jenis=edit?edit.jenis:'sakit';
+  var subJenis='Sakit / Ijin / Tukar Shift / Tukar Off / Terlambat';
+  f.innerHTML =
+    '<div class="evv1-topbar">' +
+      '<button class="evv1-back">←</button>' +
+      '<div style="flex:1;"><div class="evv1-t1">'+(edit?'Edit Presensi':'Input Presensi')+'</div><div class="evv1-t2">'+subJenis+'</div></div>' +
+      '<button class="evv1-gold" id="evPreSimpan">Simpan</button>' +
+    '</div>' +
+    '<div class="evv1-wrap">' +
+      '<div class="evv1-card">' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+          '<div style="flex:1;min-width:130px;"><label class="evv1-lbl">Mulai tanggal *</label><input type="date" id="evFtgl" class="evv1-in" value="'+(edit?edit.tanggal:todayISO())+'"></div>' +
+          '<div style="flex:1;min-width:130px;"><label class="evv1-lbl">Hingga tanggal (kosongkan jika 1 hari)</label><input type="date" id="evFtgl2" class="evv1-in" value="'+esc(edit?(edit.tanggal_hingga||''):'')+'"></div>' +
+        '</div>' +
+        '<label class="evv1-lbl">Nama anggota *</label><select id="evFnama" class="evv1-sel"></select>' +
+        '<label class="evv1-lbl">Jenis</label><div class="evv1-seg" id="evFjenis"></div>' +
+        '<div id="evFdetail"></div>' +
+      '</div>' +
+      '<p class="evv1-info">Data ini otomatis dipakai pada Aspek 2 (Schedule, Briefing &amp; Kesiapan Shift) di menu Penilaian Bulanan. Untuk Sakit/Ijin berhari-hari, isi Mulai dan Hingga tanggal.</p>' +
+    '</div>';
+  document.body.appendChild(f);
+  f.querySelector('.evv1-back').onclick=function(){ f.remove(); };
+  var selNama=f.querySelector('#evFnama');
+  anggotaList().then(function(list){
+    (list||[]).forEach(function(u){ var o=document.createElement('option'); o.value=u.id; o.textContent=u.name; selNama.appendChild(o); });
+    if (edit && edit.user_id) selNama.value=edit.user_id;
+    renderJenis();
+  });
+  var seg=f.querySelector('#evFjenis');
+  PRESENSI_JENIS.forEach(function(j){
+    var b=document.createElement('button'); b.type='button'; b.textContent=j[1]; b.setAttribute('data-j',j[0]);
+    b.onclick=function(){ jenis=j[0]; renderJenis(); };
+    seg.appendChild(b);
+  });
+  var detBox=f.querySelector('#evFdetail');
+  function isiPartner(html){
+    var opts='<option value="">— Pilih anggota —</option>';
+    (evUsers||[]).forEach(function(u){ opts+='<option value="'+esc(u.id)+'"'+(edit&&edit.partner_id===u.id?' selected':'')+'>'+esc(u.name)+'</option>'; });
+    return html+'<label class="evv1-lbl">Ditukar dengan *</label><select id="evFpartner" class="evv1-sel">'+opts+'</select>';
+  }
+  function renderJenis(){
+    seg.querySelectorAll('button').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-j')===jenis); });
+    var html='';
+    if (jenis==='sakit'){
+      html='<label class="evv1-lbl">Surat dokter *</label><div class="evv1-seg" id="evFsurat">' +
+           '<button data-s="ada">Ada</button><button data-s="tidak">Tidak ada</button></div>' +
+           '<label class="evv1-lbl">Foto surat dokter (opsional)</label><input type="file" id="evFfoto" accept="image/*" class="evv1-in">' +
+           (edit && edit.foto_surat ? '<p class="evv1-info">Foto sudah tersimpan: <button class="evv1-lnk" data-foto="'+esc(edit.foto_surat)+'">lihat foto lama</button> (pilih file baru untuk mengganti)</p>' : '') +
+           '<label class="evv1-lbl">Keterangan (boleh kosong)</label><input id="evFket" class="evv1-in" value="'+esc(edit?edit.keterangan||'':'')+'">';
+    } else if (jenis==='ijin'){
+      html='<label class="evv1-lbl">Alasan ijin *</label><input id="evFket" class="evv1-in" value="'+esc(edit?edit.keterangan||'':'')+'">';
+    } else if (jenis==='tukar_shift'){
+      html='<label class="evv1-lbl">Dari shift *</label><input id="evFdari" class="evv1-in" placeholder="Pagi / Siang / Malam" value="'+esc(edit?edit.dari_shift||'':'')+'">' +
+           '<label class="evv1-lbl">Ke shift *</label><input id="evFke" class="evv1-in" placeholder="Pagi / Siang / Malam" value="'+esc(edit?edit.ke_shift||'':'')+'">' +
+           '<label class="evv1-lbl">Tujuan / alasan *</label><input id="evFket" class="evv1-in" value="'+esc(edit?edit.tujuan||'':'')+'">';
+      html=isiPartner(html);
+    } else if (jenis==='tukar_off'){
+      html='<label class="evv1-lbl">Hari/shift yang ditukar *</label><input id="evFdari" class="evv1-in" placeholder="contoh: Off hari Sabtu" value="'+esc(edit?edit.dari_shift||'':'')+'">' +
+           '<label class="evv1-lbl">Hari/shift pengganti *</label><input id="evFke" class="evv1-in" placeholder="contoh: Masuk hari Minggu" value="'+esc(edit?edit.ke_shift||'':'')+'">' +
+           '<label class="evv1-lbl">Tujuan / alasan *</label><input id="evFket" class="evv1-in" value="'+esc(edit?edit.tujuan||'':'')+'">';
+      html=isiPartner(html);
+    } else {
+      html='<label class="evv1-lbl">Keterangan * (telat masuk / telat briefing + alasan)</label><input id="evFket" class="evv1-in" value="'+esc(edit?edit.keterangan||'':'')+'">';
+    }
+    detBox.innerHTML=html;
+    if (jenis==='sakit'){
+      var sd=edit?(edit.surat_dokter||''):'';
+      detBox.querySelectorAll('#evFsurat button').forEach(function(b){
+        b.onclick=function(){ detBox.querySelectorAll('#evFsurat button').forEach(function(x){ x.classList.remove('on'); }); b.classList.add('on'); };
+      });
+      detBox.querySelector('#evFsurat button[data-s="ada"]').classList.toggle('on', sd==='ada');
+      detBox.querySelector('#evFsurat button[data-s="tidak"]').classList.toggle('on', sd==='tidak');
+      var lf=detBox.querySelector('[data-foto]'); if (lf) lf.onclick=function(){ window.open(lf.getAttribute('data-foto'),'_blank'); };
+    }
+  }
+  renderJenis();
+  f.querySelector('#evPreSimpan').onclick=async function(){
+    var btn=this; btn.disabled=true;
+    try{
+      var u=anggotaById(selNama.value);
+      if (!u){ toastErr('Pilih nama anggota dulu'); return; }
+      var tgl1=f.querySelector('#evFtgl').value;
+      var tgl2=f.querySelector('#evFtgl2').value;
+      if (!tgl1){ toastErr('Tanggal wajib diisi'); return; }
+      if (tgl2 && tgl2<tgl1){ toastErr('Hingga tanggal tidak boleh sebelum Mulai tanggal'); return; }
+      var rec={
+        tanggal: tgl1, tanggal_hingga: tgl2||tgl1,
+        user_id: u.id, nama: u.name, jenis: jenis,
+        surat_dokter: null, dari_shift: null, ke_shift: null, tujuan: null, keterangan: null,
+        partner_id: null, partner_nama: null, foto_surat: edit?(edit.foto_surat||null):null,
+        created_by: (window.currentUser&&window.currentUser.name)||''
+      };
+      var ket=detBox.querySelector('#evFket');
+      if (jenis==='sakit'){
+        var on=detBox.querySelector('#evFsurat button.on');
+        if (!on){ toastErr('Pilih status surat dokter (Ada / Tidak ada)'); return; }
+        rec.surat_dokter=on.getAttribute('data-s');
+        if (ket) rec.keterangan=ket.value.trim()||null;
+        var file=detBox.querySelector('#evFfoto')?detBox.querySelector('#evFfoto').files[0]:null;
+        if (file){
+          var url=await uploadFotoSurat(file, u.id);
+          if (url) rec.foto_surat=url;
+        }
+      } else if (jenis==='ijin'){
+        if (!ket || !ket.value.trim()){ toastErr('Alasan ijin wajib diisi'); return; }
+        rec.keterangan=ket.value.trim();
+      } else if (jenis==='tukar_shift' || jenis==='tukar_off'){
+        var d=detBox.querySelector('#evFdari'), k=detBox.querySelector('#evFke');
+        var psel=detBox.querySelector('#evFpartner');
+        var pU=psel?anggotaById(psel.value):null;
+        if (!d.value.trim()||!k.value.trim()||!ket.value.trim()){ toastErr('Semua kolom tukar wajib diisi'); return; }
+        if (!pU){ toastErr('Pilih anggota pasangan tukar'); return; }
+        if (pU.id===u.id){ toastErr('Pasangan tukar tidak boleh anggota yang sama'); return; }
+        rec.dari_shift=d.value.trim(); rec.ke_shift=k.value.trim(); rec.tujuan=ket.value.trim();
+        rec.partner_id=pU.id; rec.partner_nama=pU.name;
+      } else {
+        if (!ket || !ket.value.trim()){ toastErr('Keterangan keterlambatan wajib diisi'); return; }
+        rec.keterangan=ket.value.trim();
+      }
+      /* validasi input dobel & bentrok tukar */
+      var bentrok=await cekBentrokPresensi(u.id, rec.tanggal, rec.tanggal_hingga, edit?edit.id:null);
+      if (bentrok.length){
+        var ringkas=bentrok.slice(0,3).map(function(x){ return jenisLabel(x.jenis)+' '+fmtRentang(x.tanggal,x.tanggal_hingga); }).join('; ');
+        if (!confirm('Anggota ini sudah punya catatan pada tanggal tersebut ('+ringkas+'). Tetap simpan?')) return;
+      }
+      if ((jenis==='tukar_shift'||jenis==='tukar_off') && rec.partner_id){
+        var bentrokP=await cekBentrokPresensi(rec.partner_id, rec.tanggal, rec.tanggal_hingga, null).then(function(list){
+          return list.filter(function(x){ return x.jenis==='tukar_shift'||x.jenis==='tukar_off'; });
+        });
+        if (bentrokP.length){
+          if (!confirm('Pasangan tukar ('+rec.partner_nama+') sudah punya catatan tukar pada tanggal itu. Tetap simpan?')) return;
+        }
+      }
+      var res;
+      if (edit) res=await sb.from('presensi_teknisi').update(rec).eq('id',edit.id);
+      else res=await sb.from('presensi_teknisi').insert(rec);
+      if (res.error){ toastErr('Gagal simpan: '+res.error.message); return; }
+      toastOk(edit?'Presensi diperbarui':'Presensi tersimpan');
+      f.remove(); muatPresensi(m);
+    } finally { btn.disabled=false; }
+  };
+}
+
+/* ============================================================
+   HALAMAN 2: PENILAIAN BULANAN (5 ASPEK KPI + URAIAN SUB-ITEM, SKALA 1-5)
+   ============================================================ */
+var ASP=[
+ {n:1, short:'Pencatatan & Alur Informasi', def:'Menilai kedisiplinan dan konsistensi dalam pencatatan operasional harian (Papan Board, Website Laporan Online dan Form), kelancaran alur informasi pengalihan komplain SIC, serta keaktifan memantau informasi di grup WhatsApp.'},
+ {n:2, short:'Schedule, Briefing & Kesiapan Shift', def:'Menilai kesesuaian pelaksanaan schedule bulanan yang disiapkan bersama SIC, kedisiplinan briefing dan kesiapan mengawali shift, termasuk kepatuhan prosedur keterlambatan, izin, dan surat dokter.'},
+ {n:3, short:'Kualitas Kerja, Material & Operasional', def:'Menilai mutu dan kerapian pelaksanaan pekerjaan, efisiensi pemakaian material, serta ketuntasan pelaksanaan Corrective dan Preventive sesuai operasional Midpoint Square Building.'},
+ {n:4, short:'Aturan, Kebersihan & Koordinasi', def:'Menilai keserasian seragam, kebersihan area kerja, kepatuhan aturan kelembagaan, penerapan TQM antar divisi, profesionalisme komunikasi melalui alur 1 pintu (Head Teknisi), larangan membicarakan urusan internal tim atau hal negatif rekan kerja kepada divisi lain, serta larangan mencampurkan urusan pribadi dengan pekerjaan.'},
+ {n:5, short:'K3 & Budaya 5R/5S', def:'Menilai kesadaran keselamatan dan kesehatan kerja (K3), penggunaan alat pelindung diri (safety), penerapan budaya 5R/5S (Ringkas, Rapi, Resik, Rawat, Rajin), serta kepatuhan terhadap prosedur kerja aman (SOP K3).'}
+];
+var SUBS={
+ 1:[
+  ['A','Konsistensi cek/pilih item di Papan Board setiap hari'],
+  ['B','Kedisiplinan menginput Website Laporan Online dan Form'],
+  ['C','Kelancaran alur informasi pengalihan komplain SIC (memberi tahu pihak terkait dan menuliskannya di Papan Board / team)'],
+  ['D','Keaktifan memantau "belum lihat informasi di grup WhatsApp"']
+ ],
+ 2:[
+  ['A','Kesesuaian dengan schedule bulanan yang disiapkan bersama SIC berdasarkan planning'],
+  ['B','Kehadiran briefing 15 menit sebelum jam operasional'],
+  ['C','Kejelasan alasan telat/izin yang dicatat Head Teknisi'],
+  ['D','Kewajiban menunjukkan surat dokter saat sakit (diberikan ke Head Teknisi dan diteruskan ke SIC)'],
+  ['E','Kesiapan langsung bekerja saat shift dimulai tanpa menunda untuk makan'],
+  ['F','Pengecekan komplain/pekerjaan tertunda shift sebelumnya di grup WhatsApp']
+ ],
+ 3:[
+  ['A','Setiap pekerjaan dikerjakan serius, rapi, tidak asal-asalan'],
+  ['B','Efisiensi pemakaian material'],
+  ['C','Pelaksanaan Corrective sesuai operasional Midpoint Square Building'],
+  ['D','Pelaksanaan Preventive sesuai operasional Midpoint Square Building']
+ ],
+ 4:[
+  ['A','Keselarasan warna seragam'],
+  ['B','Kebersihan area kerja termasuk sampah temuan pengunjung/customer'],
+  ['C','Kepatuhan larangan merokok/vape di area terlarang (Gas Room, Pos Security, Genset, Lt. 3 Dominion Lounge saat standby operasional)'],
+  ['D','Penerapan TQM antar divisi'],
+  ['E','Menyampaikan keluhan teknis/operasional dan permintaan keputusan melalui alur 1 pintu: ke Head Teknisi terlebih dahulu sebelum ke SIC'],
+  ['F','Kepatuhan menjaga nama baik tim: urusan internal tim dan hal negatif rekan kerja hanya disampaikan kepada Head Teknisi, tidak kepada divisi lain'],
+  ['G','Menjaga profesionalisme jam kerja dengan memisahkan urusan pribadi dari pekerjaan']
+ ],
+ 5:[
+  ['A','Hati-hati dalam bekerja (kesadaran keselamatan kerja)'],
+  ['B','Penggunaan safety/APD saat bekerja'],
+  ['C','Penerapan 5R/5S (Ringkas, Rapi, Resik, Rawat, Rajin) di area kerja'],
+  ['D','Kepatuhan mengikuti prosedur kerja aman (SOP K3) saat bekerja']
+ ]
+};
+var WT_LIST=['corrective','preventive','routine','request','improvement','project'];
+function wtLabel(w){ if(w==='lainnya') return 'Lainnya'; return w.charAt(0).toUpperCase()+w.slice(1); }
+function predikatOf(a){ if(a>=4.5) return 'Sangat Baik'; if(a>=3.5) return 'Baik'; if(a>=2.5) return 'Cukup/Standar'; if(a>=1.5) return 'Kurang'; return 'Sangat Kurang'; }
+function predikatWarna(p){ return p==='Sangat Baik'?'#16a34a':(p==='Baik'?'#0ea5e9':(p==='Cukup/Standar'?'#d97706':'#dc2626')); }
+function skorWarna(s){ if(s==null) return '#94a3b8'; if(s<2.5) return '#dc2626'; if(s<3.5) return '#d97706'; if(s<4.5) return '#0ea5e9'; return '#16a34a'; }
+function subSkorOf(e){ return e.sub_skor || (e.auto_json && e.auto_json.sub_skor) || null; }
+function aspekSkorFromRecord(e,n){
+  if (e['skor'+n]!=null) return e['skor'+n];
+  var s=(subSkorOf(e)||{})['a'+n]; if (!s) return null;
+  var keys=Object.keys(s); if (!keys.length) return null;
+  var tot=0; keys.forEach(function(kk){ tot+=Number(s[kk])||0; });
+  return Math.round(tot/keys.length*100)/100;
+}
+
+function getTtd(){
+  function ls(k){ try{ return localStorage.getItem(k)||''; }catch(e){ return ''; } }
+  var head=(window.currentUser&&window.currentUser.name)||'';
+  return { head: ls('ev_head')||head, sicMp: ls('ev_sicmp'), sicDominion: ls('ev_sicdom') };
+}
+function simpanTtd(t){ try{ localStorage.setItem('ev_head',t.head||''); localStorage.setItem('ev_sicmp',t.sicMp||''); localStorage.setItem('ev_sicdom',t.sicDominion||''); }catch(e){} }
+
+async function loadAutoData(k, userId){
+  var r=monthRange(k);
+  var out={ sakit:0, sakitSurat:0, sakitTanpa:0, ijin:0, shift:0, off:0, telat:0,
+            laporan:0, corrective:0, preventive:0, routine:0, request:0, improvement:0, project:0, lainnya:0 };
+  var pRes=await sb.from('presensi_teknisi').select('*').eq('user_id',userId).gte('tanggal',shiftISO(r.awal,-62)).lte('tanggal',r.akhir);
+  if (!pRes.error) (pRes.data||[]).filter(function(p){ var b=p.tanggal_hingga||p.tanggal; return p.tanggal<=r.akhir && b>=r.awal; }).forEach(function(p){
+    if (p.jenis==='sakit'){ out.sakit++; if (p.surat_dokter==='ada') out.sakitSurat++; else out.sakitTanpa++; }
+    else if (p.jenis==='ijin') out.ijin++;
+    else if (p.jenis==='tukar_shift') out.shift++;
+    else if (p.jenis==='tukar_off') out.off++;
+    else if (p.jenis==='terlambat') out.telat++;
+  });
+  var dRes=await sb.from('daily_reports').select('teknisi_ids,work_type').gte('date',r.awal).lte('date',r.akhir);
+  if (!dRes.error) (dRes.data||[]).forEach(function(d){
+    if (!Array.isArray(d.teknisi_ids) || d.teknisi_ids.indexOf(userId)===-1) return;
+    var wt=(d.work_type||'lainnya').toString().toLowerCase().trim();
+    if (WT_LIST.indexOf(wt)===-1) wt='lainnya';
+    out.laporan++; out[wt]++;
+  });
+  return out;
+}
+
+function draftAlasan(a, nama, k){
+  var total=a.corrective+a.preventive+a.routine+a.request+a.improvement+a.project+a.lainnya;
+  var d1='Tercatat '+a.laporan+' laporan harian yang diisi '+nama+' pada periode '+periodeLabel(k)+' (total '+total+' pekerjaan: Corrective '+a.corrective+', Preventive '+a.preventive+', Routine '+a.routine+', Request '+a.request+', Improvement '+a.improvement+', Project '+a.project+', Lainnya '+a.lainnya+').';
+  var d2='Sakit '+a.sakit+'x ('+a.sakitSurat+' dengan surat dokter, '+a.sakitTanpa+' tanpa surat dokter), ijin '+a.ijin+'x, tukar shift '+a.shift+'x, tukar off '+a.off+'x, terlambat '+a.telat+'x. Rincian tercatat pada menu Presensi Anggota.';
+  var d3='Corrective '+a.corrective+'x dan Preventive '+a.preventive+'x tercatat pada periode ini; ketuntasan, kerapian hasil kerja, dan efisiensi material dinilai langsung oleh Head Teknisi.';
+  var d4='Tidak ada catatan pelanggaran aturan (seragam, kebersihan area, larangan merokok/vape, alur koordinasi) pada periode ini.';
+  var cat='Sakit '+a.sakit+'x ('+a.sakitSurat+' dengan surat dokter, '+a.sakitTanpa+' tanpa surat dokter — surat diberikan ke Head Teknisi dan diteruskan ke SIC), ijin '+a.ijin+'x, tukar shift '+a.shift+'x, tukar off '+a.off+'x, terlambat '+a.telat+'x. Total laporan harian: '+a.laporan+' (Corrective '+a.corrective+', Preventive '+a.preventive+', Routine '+a.routine+', Request '+a.request+', Improvement '+a.improvement+', Project '+a.project+', Lainnya '+a.lainnya+').';
+  return { d1:d1, d2:d2, d3:d3, d4:d4, cat:cat,
+    reko:'Fokus periode berikutnya: menjaga kehadiran dan ketepatan briefing, melengkapi surat dokter saat sakit, serta meningkatkan ketuntasan Corrective/Preventive sesuai schedule bulanan.' };
+}
+
+function openEvalNilai(presetK, presetUid){
+  if (!headOk()){ toastErr('Hanya Head Teknisi yang dapat mengakses menu ini'); return; }
+  var m=evModal('Penilaian Bulanan','5 aspek + uraian sub-item, skala 1-5 — Head Teknisi','');
+  var wrap=m.querySelector('.evv1-wrap');
+  wrap.innerHTML =
+    '<div class="evv1-card">' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">' +
+        '<div style="flex:1;min-width:130px;"><label class="evv1-lbl">Periode (bulan)</label><input type="month" id="evNBulan" class="evv1-in" value="'+(presetK||monthNow())+'"></div>' +
+        '<div style="flex:2;min-width:150px;"><label class="evv1-lbl">Nama anggota</label><select id="evNUser" class="evv1-sel"></select></div>' +
+        '<button class="evv1-gold" id="evNMulai">Mulai Menilai</button>' +
+      '</div>' +
+    '</div>' +
+    '<div id="evNForm"></div>';
+  var sel=m.querySelector('#evNUser');
+  anggotaList().then(function(list){
+    (list||[]).forEach(function(u){ var o=document.createElement('option'); o.value=u.id; o.textContent=u.name; sel.appendChild(o); });
+    if (presetUid){ sel.value=presetUid; mulai(); }
+  });
+  m.querySelector('#evNMulai').onclick=mulai;
+  function mulai(){
+    var k=m.querySelector('#evNBulan').value||monthNow();
+    var uid=sel.value;
+    if (!uid){ toastErr('Pilih nama anggota dulu'); return; }
+    var box=m.querySelector('#evNForm');
+    box.innerHTML='<div class="evv1-card"><p style="text-align:center;color:#94a3b8;font-size:12px;padding:18px 0;">Memuat data otomatis (presensi &amp; laporan harian)…</p></div>';
+    (async function(){
+      var u=anggotaById(uid)||{id:uid,name:'?'};
+      var exRes=await sb.from('evaluasi_teknisi').select('*').eq('periode',k).eq('user_id',uid);
+      var existing=(!exRes.error && exRes.data && exRes.data[0]) || null;
+      var auto=await loadAutoData(k,uid);
+      renderForm(m,box,k,u,existing,auto);
+    })();
+  }
+}
+
+function skorRow(id,val){
+  var h='<div class="evv1-skor" id="'+id+'">';
+  for(var i=1;i<=5;i++) h+='<button data-s="'+i+'">'+i+'</button>';
+  return h+'</div>';
+}
+function skorSet(id,val){ var c=document.getElementById(id); if(!c) return; c.querySelectorAll('button').forEach(function(b){ var on=Number(b.getAttribute('data-s'))===Number(val); b.classList.toggle('on',on); b.classList.remove('w1','w2','w3','w4'); if(on && val!=null){ var s=Number(val); b.classList.add(s<2.5?'w1':(s<3.5?'w2':(s<4.5?'w3':'w4'))); } }); }
+function skorGet(id){ var b=document.querySelector('#'+id+' button.on'); return b?Number(b.getAttribute('data-s')):null; }
+
+function renderForm(m, box, k, u, existing, a){
+  var d=draftAlasan(a,u.name,k);
+  var auto={ presensi:a, periode:k, nama:u.name };
+  var subLama = existing ? (existing.sub_skor || (existing.auto_json && existing.auto_json.sub_skor) || null) : null;
+  var jabLalu=''; try{ jabLalu=localStorage.getItem('ev_jab_'+(u.id||u.name))||''; }catch(e){}
+  var jab0=(existing&&existing.jabatan)||jabLalu||'Teknisi';
+  var ttd=getTtd();
+  box.innerHTML =
+    '<div class="evv1-card">' +
+      '<div class="evv1-h">'+esc(u.name)+' — '+esc(periodeLabel(k))+(existing?' <span class="evv1-badge" style="background:#dbeafe;color:#1d4ed8;">mode edit</span>':'')+'</div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">' +
+        '<div style="flex:1;min-width:140px;"><label class="evv1-lbl">Jabatan *</label><select id="evNJab" class="evv1-sel">' +
+          ['Teknisi','IT','Maintenance Helper'].map(function(j){ return '<option'+(j===jab0?' selected':'')+'>'+j+'</option>'; }).join('') + '</select></div>' +
+        '<div style="flex:1;min-width:170px;"><label class="evv1-lbl">Periode kontrak</label><input id="evNKontrak" class="evv1-in" placeholder="contoh: 1 Des 2026 - 30 Nov 2027" value="'+esc(existing?existing.periode_kontrak||'':'')+'"></div>' +
+      '</div>' +
+      '<p class="evv1-info" id="evNKontrakInfo" style="display:none;"></p>' +
+      '<label class="evv1-lbl">Data otomatis periode ini</label>' +
+      '<div><span class="evv1-chip">Sakit '+a.sakit+'x ('+a.sakitSurat+' surat / '+a.sakitTanpa+' tanpa)</span><span class="evv1-chip">Ijin '+a.ijin+'x</span><span class="evv1-chip">Tukar shift '+a.shift+'x</span><span class="evv1-chip">Tukar off '+a.off+'x</span><span class="evv1-chip">Terlambat '+a.telat+'x</span><span class="evv1-chip">Laporan harian '+a.laporan+'</span><span class="evv1-chip">Corrective '+a.corrective+'</span><span class="evv1-chip">Preventive '+a.preventive+'</span><span class="evv1-chip">Routine '+a.routine+'</span><span class="evv1-chip">Request '+a.request+'</span><span class="evv1-chip">Improvement '+a.improvement+'</span><span class="evv1-chip">Project '+a.project+'</span></div>' +
+    '</div>' +
+    ASP.map(function(as){
+      var al=existing?(existing['alasan'+as.n]||''):d['d'+as.n];
+      var subL=(subLama&&subLama['a'+as.n])||null;
+      var rows=SUBS[as.n].map(function(sd){
+        var sid='evNsub'+as.n+sd[0];
+        var v=subL?(subL[sd[0]]!=null?subL[sd[0]]:null):null;
+        return '<tr><td style="width:36px;font-weight:700;color:#64748b;white-space:nowrap;">'+as.n+'.'+sd[0]+'</td>' +
+          '<td>'+esc(sd[1])+'</td>' +
+          '<td style="width:152px;">'+skorRow(sid, v)+'</td></tr>';
+      }).join('');
+      return '<div class="evv1-card">' +
+        '<div class="evv1-h">Aspek '+as.n+' — '+esc(as.short)+'</div>' +
+        '<p class="evv1-info">'+esc(as.def)+'</p>' +
+        '<label class="evv1-lbl">Uraian penilaian — skor 1-5 per poin *</label>' +
+        '<table class="evv1-subtbl">'+rows+'</table>' +
+        '<div style="display:flex;align-items:center;gap:8px;margin-top:10px;">' +
+          '<span style="font-size:10px;font-weight:600;color:#64748b;">Skor Aspek '+as.n+' (rata-rata otomatis):</span>' +
+          '<span class="evv1-badge" id="evNasp'+as.n+'" style="background:#f1f5f9;color:#334155;">-</span>' +
+        '</div>' +
+        '<label class="evv1-lbl">Alasan &amp; catatan lapangan * (wajib)</label>' +
+        '<textarea id="evNalasan'+as.n+'" class="evv1-in" rows="3">'+esc(al)+'</textarea>' +
+      '</div>';
+    }).join('') +
+    '<div class="evv1-akhir"><div><div style="font-size:10px;color:#94a3b8;">NILAI / SKOR AKHIR BULANAN</div><div class="n" id="evNAkhirN">-</div></div>' +
+      '<div style="flex:1;"><div style="font-size:10px;color:#94a3b8;">PREDIKAT</div><div id="evNAkhirP" style="font-weight:700;font-size:14px;">-</div></div></div>' +
+    '<div class="evv1-card">' +
+      '<div class="evv1-h">3. Rekam Jejak Izin, Kendala &amp; Tindak Lanjut</div>' +
+      '<label class="evv1-lbl">Catatan resmi Head Teknisi (izin, kendala, surat dokter, teguran/SP)</label>' +
+      '<textarea id="evNCat" class="evv1-in" rows="3">'+esc(existing?existing.catatan_resmi||'':d.cat)+'</textarea>' +
+      '<label class="evv1-lbl">Rekomendasi / tindak lanjut bulan berikutnya</label>' +
+      '<textarea id="evNReko" class="evv1-in" rows="3">'+esc(existing?existing.rekomendasi||'':d.reko)+'</textarea>' +
+    '</div>' +
+    '<div class="evv1-card">' +
+      '<div class="evv1-h">Tanda tangan PDF</div>' +
+      '<label class="evv1-lbl">Nama Head Teknisi Midpoint Square</label><input id="evNHead" class="evv1-in" value="'+esc(ttd.head)+'">' +
+      '<label class="evv1-lbl">Nama SIC MP</label><input id="evNSicmp" class="evv1-in" value="'+esc(ttd.sicMp)+'">' +
+      '<label class="evv1-lbl">Nama SIC Dominion</label><input id="evNSicdom" class="evv1-in" value="'+esc(ttd.sicDominion)+'">' +
+      '<p class="evv1-info">Nama ini disimpan di HP ini dan dipakai otomatis untuk PDF berikutnya.</p>' +
+    '</div>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+      '<button class="evv1-gold" id="evNSimpan" style="flex:1;">Simpan</button>' +
+      '<button class="evv1-gold" id="evNCetak" style="flex:1;background:#1e293b;color:#d4af37;">Simpan &amp; Cetak PDF</button>' +
+    '</div>' +
+    '<p class="evv1-info">Skor tiap aspek dihitung otomatis dari rata-rata uraian sub-itemnya (total 25 poin, skala 1-5), dan skor akhir bulanan = rata-rata 5 aspek. Warna tombol menunjukkan keterangan skor: merah (kurang), kuning (cukup), biru (baik), hijau (sangat baik). Alasan tiap aspek wajib diisi — draf sudah terisi dari data, tinggal diperiksa dan ditambah.</p>';
+  ASP.forEach(function(as){
+    SUBS[as.n].forEach(function(sd){
+      var sid='evNsub'+as.n+sd[0];
+      var el=document.getElementById(sid); if(!el) return;
+      el.addEventListener('click',function(e){
+        var b=e.target.closest('button'); if(!b) return;
+        skorSet(sid, Number(b.getAttribute('data-s')));
+        hitungAkhir();
+      });
+    });
+  });
+  function aspekSkorLive(n){
+    var vals=SUBS[n].map(function(sd){ return skorGet('evNsub'+n+sd[0]); });
+    if (vals.some(function(x){ return x===null; })) return null;
+    return vals.reduce(function(x,y){ return x+y; },0)/vals.length;
+  }
+  function hitungAkhir(){
+    var s=ASP.map(function(as){ return aspekSkorLive(as.n); });
+    s.forEach(function(v,i){
+      var el=box.querySelector('#evNasp'+(i+1));
+      if (el){ if (v===null){ el.textContent='-'; el.style.background='#f1f5f9'; el.style.color='#334155'; } else { el.textContent=v.toFixed(2); el.style.background=skorWarna(v)+'22'; el.style.color=skorWarna(v); } }
+    });
+    if (s.some(function(x){ return x===null; })){ box.querySelector('#evNAkhirN').textContent='-'; box.querySelector('#evNAkhirP').textContent='-'; return; }
+    var avg=s.reduce(function(x,y){ return x+y; },0)/s.length;
+    var p=predikatOf(avg);
+    box.querySelector('#evNAkhirN').textContent=avg.toFixed(2);
+    var pe=box.querySelector('#evNAkhirP'); pe.textContent=p; pe.style.color=predikatWarna(p);
+  }
+  hitungAkhir();
+  /* isi otomatis periode kontrak dari menu Kontrak Anggota */
+  (async function(){
+    try{
+      var kc=await kontrakAktifFor(u.id);
+      if (kc){
+        var inp=box.querySelector('#evNKontrak');
+        if (inp && !inp.value.trim()) inp.value=fmtTgl(kc.mulai)+' - '+fmtTgl(kc.hingga);
+        var info=box.querySelector('#evNKontrakInfo');
+        if (info){ info.style.display=''; info.innerHTML='Kontrak aktif dari menu Kontrak Anggota: <b>'+esc(fmtTgl(kc.mulai)+' - '+fmtTgl(kc.hingga))+'</b> '+kontrakBadge(kc); }
+      }
+    }catch(e){}
+  })();
+  function kumpul(){
+    var subSkor={}, asp=[], kurang=[];
+    ASP.forEach(function(as){
+      var vals={}, ada=true, tot=0;
+      SUBS[as.n].forEach(function(sd){
+        var v=skorGet('evNsub'+as.n+sd[0]);
+        if (v===null){ ada=false; } else { vals[sd[0]]=v; tot+=v; }
+      });
+      if (!ada){ kurang.push('Aspek '+as.n); asp.push(null); }
+      else asp.push(Math.round(tot/SUBS[as.n].length*100)/100);
+      subSkor['a'+as.n]=vals;
+    });
+    if (kurang.length){ toastErr('Skor uraian belum lengkap: '+kurang.join(', ')+' — semua poin wajib diisi (1-5)'); return null; }
+    var a1=box.querySelector('#evNalasan1').value.trim(), a2=box.querySelector('#evNalasan2').value.trim(),
+        a3=box.querySelector('#evNalasan3').value.trim(), a4=box.querySelector('#evNalasan4').value.trim(),
+        a5=box.querySelector('#evNalasan5').value.trim();
+    if (a1.length<3||a2.length<3||a3.length<3||a4.length<3||a5.length<3){ toastErr('Alasan tiap aspek wajib diisi (minimal 1 kalimat)'); return null; }
+    var jab=box.querySelector('#evNJab').value;
+    try{ localStorage.setItem('ev_jab_'+(u.id||u.name), jab); }catch(e){}
+    var avg=asp.reduce(function(x,y){ return x+y; },0)/asp.length, pred=predikatOf(avg);
+    var ttd={ head:box.querySelector('#evNHead').value.trim(), sicMp:box.querySelector('#evNSicmp').value.trim(), sicDominion:box.querySelector('#evNSicdom').value.trim() };
+    simpanTtd(ttd);
+    auto.sub_skor=subSkor;
+    return { periode:k, user_id:u.id, nama:u.name, jabatan:jab,
+      periode_kontrak:box.querySelector('#evNKontrak').value.trim(),
+      skor1:asp[0], skor2:asp[1], skor3:asp[2], skor4:asp[3], skor5:asp[4],
+      alasan1:a1, alasan2:a2, alasan3:a3, alasan4:a4, alasan5:a5,
+      sub_skor:subSkor,
+      skor_akhir:Number(avg.toFixed(2)), predikat:pred,
+      catatan_resmi:box.querySelector('#evNCat').value.trim(),
+      rekomendasi:box.querySelector('#evNReko').value.trim(),
+      auto_json:auto, sic_mp:ttd.sicMp, sic_dominion:ttd.sicDominion, head_nama:ttd.head,
+      updated_at:new Date().toISOString() };
+  }
+  async function simpan(){
+    var rec=kumpul(); if (!rec) return null;
+    var res;
+    if (existing){ res=await sb.from('evaluasi_teknisi').update(rec).eq('id',existing.id); }
+    else { res=await sb.from('evaluasi_teknisi').insert(rec); }
+    if (res.error && /skor5|alasan5|sub_skor/i.test(res.error.message||'')){
+      /* kolom v3 belum ada di tabel (evaluasi_v3_sql.sql belum dijalankan) - simpan tanpa kolom baru,
+         rincian sub-item tetap tersimpan di dalam auto_json */
+      var rec2={}; for (var kk2 in rec) rec2[kk2]=rec[kk2];
+      delete rec2.skor5; delete rec2.sub_skor; delete rec2.alasan5;
+      if (existing) res=await sb.from('evaluasi_teknisi').update(rec2).eq('id',existing.id);
+      else res=await sb.from('evaluasi_teknisi').insert(rec2);
+      if (!res.error){ toastOk('Penilaian tersimpan (mode kompatibilitas - jalankan evaluasi_v3_sql.sql agar kolom lengkap)'); return rec; }
+    }
+    if (res.error && /invalid input syntax for type integer/i.test(res.error.message||'')){
+      /* kolom skor1-4 di tabel masih integer (evaluasi_v3_sql.sql belum dijalankan) -
+         simpan dulu dengan skor aspek dibulatkan ke bilangan bulat */
+      var rec3={}; for (var kk3 in rec) rec3[kk3]=rec[kk3];
+      [1,2,3,4,5].forEach(function(nn){ if (rec3['skor'+nn]!=null) rec3['skor'+nn]=Math.round(rec3['skor'+nn]); });
+      if (existing) res=await sb.from('evaluasi_teknisi').update(rec3).eq('id',existing.id);
+      else res=await sb.from('evaluasi_teknisi').insert(rec3);
+      if (!res.error){ toastOk('Penilaian tersimpan (skor aspek dibulatkan - jalankan evaluasi_v3_sql.sql agar nilai desimal tersimpan utuh)'); return rec; }
+    }
+    if (res.error){ toastErr('Gagal simpan: '+res.error.message); return null; }
+    toastOk('Penilaian '+rec.nama+' ('+periodeLabel(k)+') tersimpan');
+    return rec;
+  }
+  box.querySelector('#evNSimpan').onclick=async function(){ this.disabled=true; try{ await simpan(); } finally{ this.disabled=false; } };
+  box.querySelector('#evNCetak').onclick=async function(){ this.disabled=true; try{ var rec=await simpan(); if (rec) cetakEvalPdf(rec); } finally{ this.disabled=false; } };
+}
+
+/* ============================================================
+   HALAMAN 3: REKAP PENILAIAN + PENGATURAN TTD
+   ============================================================ */
+function openEvalRekap(){
+  if (!headOk()){ toastErr('Hanya Head Teknisi yang dapat mengakses menu ini'); return; }
+  var m=evModal('Rekap Penilaian','Rekap KPI semua anggota per bulan','<button class="evv1-ghost" id="evRTtd">Pengaturan TTD</button><button class="evv1-gold" id="evRTim" style="margin-left:6px;">PDF Rekap Tim</button>');
+  m.querySelector('#evRTtd').onclick=function(){ openTtdModal(function(){ loadRekap(m); }); };
+  m.querySelector('#evRTim').onclick=function(){ rekapTimPdf(m); };
+  var wrap=m.querySelector('.evv1-wrap');
+  wrap.innerHTML =
+    '<div class="evv1-card"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">' +
+      '<div style="flex:1;min-width:130px;"><label class="evv1-lbl">Periode (bulan)</label><input type="month" id="evRBulan" class="evv1-in" value="'+monthNow()+'"></div>' +
+      '<button class="evv1-gold" id="evRMuat">Tampilkan</button></div></div>' +
+    '<div id="evRList"><p style="text-align:center;color:#94a3b8;font-size:12px;padding:18px 0;">Memuat…</p></div>';
+  m.querySelector('#evRMuat').onclick=function(){ loadRekap(m); };
+  m.querySelector('#evRBulan').onchange=function(){ loadRekap(m); };
+  loadRekap(m);
+}
+
+function openTtdModal(setelah){
+  var ttd=getTtd();
+  var f=document.createElement('div'); f.className='evv1-modal'; f.style.zIndex='60';
+  f.innerHTML =
+    '<div class="evv1-topbar"><button class="evv1-back">←</button>' +
+      '<div style="flex:1;"><div class="evv1-t1">Pengaturan Tanda Tangan PDF</div><div class="evv1-t2">Disimpan di HP ini</div></div>' +
+      '<button class="evv1-gold" id="evTSimpan">Simpan</button></div>' +
+    '<div class="evv1-wrap"><div class="evv1-card">' +
+      '<label class="evv1-lbl">Nama Head Teknisi Midpoint Square</label><input id="evThead" class="evv1-in" value="'+esc(ttd.head)+'">' +
+      '<label class="evv1-lbl">Nama SIC MP</label><input id="evTsicmp" class="evv1-in" value="'+esc(ttd.sicMp)+'">' +
+      '<label class="evv1-lbl">Nama SIC Dominion</label><input id="evTsicdom" class="evv1-in" value="'+esc(ttd.sicDominion)+'">' +
+    '</div></div>';
+  document.body.appendChild(f);
+  f.querySelector('.evv1-back').onclick=function(){ f.remove(); };
+  f.querySelector('#evTSimpan').onclick=function(){
+    simpanTtd({ head:f.querySelector('#evThead').value.trim(), sicMp:f.querySelector('#evTsicmp').value.trim(), sicDominion:f.querySelector('#evTsicdom').value.trim() });
+    toastOk('Pengaturan TTD tersimpan'); f.remove(); if (setelah) setelah();
+  };
+}
+
+async function loadRekap(m){
+  var box=m.querySelector('#evRList'); if(!box) return;
+  var k=m.querySelector('#evRBulan').value||monthNow();
+  box.innerHTML='<p style="text-align:center;color:#94a3b8;font-size:12px;padding:18px 0;">Memuat…</p>';
+  var r=monthRange(k);
+  var eRes=await sb.from('evaluasi_teknisi').select('*').eq('periode',k);
+  var pRes=await sb.from('presensi_teknisi').select('*').gte('tanggal',shiftISO(r.awal,-62)).lte('tanggal',r.akhir);
+  var dRes=await sb.from('daily_reports').select('teknisi_ids,work_type').gte('date',r.awal).lte('date',r.akhir);
+  if (eRes.error||pRes.error||dRes.error){ box.innerHTML='<p style="text-align:center;color:#dc2626;font-size:12px;">Gagal memuat data.</p>'; return; }
+  var evals=(eRes.data||[]).slice().sort(function(a,b){ return (b.skor_akhir||0)-(a.skor_akhir||0); });
+  var pres={}; (pRes.data||[]).filter(function(p){ var b=p.tanggal_hingga||p.tanggal; return p.tanggal<=r.akhir && b>=r.awal; }).forEach(function(p){
+    var key=p.user_id||('nama:'+p.nama);
+    if (!pres[key]) pres[key]={sakit:0,surat:0,ijin:0,shift:0,off:0,telat:0,nama:p.nama,uid:p.user_id};
+    if (p.jenis==='sakit'){ pres[key].sakit++; if (p.surat_dokter==='ada') pres[key].surat++; }
+    else if (p.jenis==='ijin') pres[key].ijin++;
+    else if (p.jenis==='tukar_shift') pres[key].shift++;
+    else if (p.jenis==='tukar_off') pres[key].off++;
+    else if (p.jenis==='terlambat') pres[key].telat++;
+  });
+  var daily={}; (dRes.data||[]).forEach(function(d){
+    if (!Array.isArray(d.teknisi_ids)) return;
+    var wt=(d.work_type||'lainnya').toString().toLowerCase().trim();
+    if (WT_LIST.indexOf(wt)===-1) wt='lainnya';
+    d.teknisi_ids.forEach(function(uid){
+      if (!daily[uid]) daily[uid]={corrective:0,preventive:0,routine:0,request:0,improvement:0,project:0,lainnya:0,laporan:0};
+      daily[uid][wt]++; daily[uid].laporan++;
+    });
+  });
+  if (!evals.length){
+    box.innerHTML='<p style="text-align:center;color:#94a3b8;font-size:12px;padding:14px 0;">Belum ada penilaian tersimpan pada periode '+esc(periodeLabel(k))+' — buka menu "Penilaian Bulanan".</p>';
+    var belakang='<div class="evv1-card"><div class="evv1-h">Anggota dengan aktivitas tapi belum dinilai</div><div id="evRBelum"></div></div>';
+    box.insertAdjacentHTML('beforeend', belakang);
+    renderBelum(box.querySelector('#evRBelum'), pres, daily, k, evals); return;
+  }
+  var html='<div class="evv1-card"><div class="evv1-h">Rekap '+esc(periodeLabel(k))+' — diurut dari skor tertinggi</div>' +
+    '<div class="evv1-scroll"><table class="evv1-tbl"><tr><th>No</th><th>Nama</th><th>Jabatan</th><th>Sakit</th><th>Ijin</th><th>Shift</th><th>Off</th><th>Telat</th><th>Lap</th><th>Corr</th><th>Prev</th><th>Rout</th><th>Req</th><th>Impr</th><th>Proj</th><th>Skor</th><th>Predikat</th><th>Aksi</th></tr>';
+  evals.forEach(function(e,i){
+    var pk=e.user_id||('nama:'+e.nama);
+    var p=pres[pk]||{sakit:0,ijin:0,shift:0,off:0,telat:0};
+    var d=daily[e.user_id]||{corrective:0,preventive:0,routine:0,request:0,improvement:0,project:0,laporan:0};
+    html+='<tr><td>'+(i+1)+'</td><td><b>'+esc(e.nama)+'</b></td><td>'+esc(e.jabatan||'-')+'</td>' +
+      '<td style="text-align:center;">'+p.sakit+'</td><td style="text-align:center;">'+p.ijin+'</td><td style="text-align:center;">'+p.shift+'</td><td style="text-align:center;">'+p.off+'</td><td style="text-align:center;">'+p.telat+'</td>' +
+      '<td style="text-align:center;">'+d.laporan+'</td><td style="text-align:center;">'+d.corrective+'</td><td style="text-align:center;">'+d.preventive+'</td><td style="text-align:center;">'+d.routine+'</td><td style="text-align:center;">'+d.request+'</td><td style="text-align:center;">'+d.improvement+'</td><td style="text-align:center;">'+d.project+'</td>' +
+      '<td style="text-align:center;"><b>'+(e.skor_akhir!=null?e.skor_akhir:'-')+'</b></td>' +
+      '<td><span class="evv1-badge" style="background:'+predikatWarna(e.predikat)+'22;color:'+predikatWarna(e.predikat)+';">'+esc(e.predikat||'-')+'</span></td>' +
+      '<td><div class="evv1-aksi"><button class="evv1-mini" style="background:#1e293b;color:#fff;" data-ed="'+e.id+'">Edit</button>' +
+      '<button class="evv1-mini" style="background:#d4af37;color:#1e293b;" data-pdf="'+e.id+'">PDF</button>' +
+      '<button class="evv1-mini" style="background:#eef1f6;color:#1F2638;" data-riw="'+e.id+'">Riwayat</button></div></td></tr>';
+  });
+  html+='</table></div><p class="evv1-info">Angka Sakit/Ijin/Shift/Telat dari menu Presensi Anggota; angka Lap/Corr/Prev/Rout/Req/Impr/Proj dari laporan harian (sumber sama dengan Cetak Rekap Manajerial).</p></div>';
+  var belumHtml='<div class="evv1-card"><div class="evv1-h">Anggota dengan aktivitas tapi belum dinilai</div><div id="evRBelum"></div></div>';
+  box.innerHTML=html+belumHtml;
+  box.querySelectorAll('[data-ed]').forEach(function(b){ b.onclick=function(){
+    var e=null; evals.forEach(function(x){ if(x.id===b.getAttribute('data-ed')) e=x; });
+    if (e) openEvalNilai(e.periode, e.user_id);
+  }; });
+  box.querySelectorAll('[data-pdf]').forEach(function(b){ b.onclick=function(){
+    var e=null; evals.forEach(function(x){ if(x.id===b.getAttribute('data-pdf')) e=x; });
+    if (e) cetakEvalPdf(e);
+  }; });
+  box.querySelectorAll('[data-riw]').forEach(function(b){ b.onclick=function(){
+    var e=null; evals.forEach(function(x){ if(x.id===b.getAttribute('data-riw')) e=x; });
+    if (e) openRiwayatAnggota(e.user_id, e.nama);
+  }; });
+  renderBelum(box.querySelector('#evRBelum'), pres, daily, k, evals);
+}
+
+function renderBelum(box, pres, daily, k, evals){
+  if (!box) return;
+  var ada=[];
+  Object.keys(pres).forEach(function(key){ var p=pres[key]; if (p.uid) ada.push({uid:p.uid, nama:p.nama}); });
+  Object.keys(daily).forEach(function(uid){ if (!ada.some(function(x){ return x.uid===uid; })){ var u=anggotaById(uid); ada.push({uid:uid, nama:u?u.name:uid}); } });
+  ada=ada.filter(function(x){ return !(evals||[]).some(function(e){ return e.user_id===x.uid; }); });
+  if (!ada.length){ box.innerHTML='<p class="evv1-info" style="text-align:center;">Tidak ada — semua anggota yang aktif sudah dinilai.</p>'; return; }
+  var h='<div class="evv1-scroll"><table class="evv1-tbl"><tr><th>Nama</th><th>Aksi</th></tr>';
+  ada.forEach(function(x){ h+='<tr><td>'+esc(x.nama)+'</td><td><button class="evv1-mini" style="background:#d4af37;color:#1e293b;" data-nl="'+x.uid+'">Nilai</button></td></tr>'; });
+  box.innerHTML=h+'</table></div>';
+  box.querySelectorAll('[data-nl]').forEach(function(b){ b.onclick=function(){ openEvalNilai(k, b.getAttribute('data-nl')); }; });
+}
+
+/* ============================================================
+   RIWAYAT PER ANGGOTA (TREN PENILAIAN + PRESENSI 12 BULAN + KONTRAK)
+   ============================================================ */
+async function openRiwayatAnggota(uid, nama){
+  if (!headOk()){ toastErr('Hanya Head Teknisi yang dapat mengakses menu ini'); return; }
+  if (!uid){ toastErr('Data anggota tidak ditemukan'); return; }
+  var m=evModal('Riwayat Anggota','Tren penilaian bulanan, presensi 12 bulan & kontrak — Head Teknisi','');
+  var wrap=m.querySelector('.evv1-wrap');
+  wrap.innerHTML='<p style="text-align:center;color:#94a3b8;font-size:12px;padding:18px 0;">Memuat…</p>';
+  var u=anggotaById(uid)||{ id:uid, name:nama||uid };
+  var batas=shiftISO(todayISO(),-365);
+  var eRes=await sb.from('evaluasi_teknisi').select('*').eq('user_id',uid);
+  var pRes=await sb.from('presensi_teknisi').select('*').eq('user_id',uid).gte('tanggal',batas);
+  var dRes=await sb.from('daily_reports').select('teknisi_ids,work_type').gte('date',batas);
+  var kRes=await sb.from('kontrak_teknisi').select('*').eq('user_id',uid).order('hingga',{ascending:false});
+  if (eRes.error||pRes.error||dRes.error||kRes.error){ wrap.innerHTML='<p style="text-align:center;color:#dc2626;font-size:12px;padding:18px 0;">Gagal memuat data.</p>'; return; }
+  var evs=(eRes.data||[]).slice().sort(function(a,b){ return a.periode<b.periode?-1:(a.periode>b.periode?1:0); });
+  var tot={sakit:0,surat:0,ijin:0,shift:0,off:0,telat:0};
+  (pRes.data||[]).forEach(function(p){
+    if (p.jenis==='sakit'){ tot.sakit++; if (p.surat_dokter==='ada') tot.surat++; }
+    else if (p.jenis==='ijin') tot.ijin++;
+    else if (p.jenis==='tukar_shift') tot.shift++;
+    else if (p.jenis==='tukar_off') tot.off++;
+    else if (p.jenis==='terlambat') tot.telat++;
+  });
+  var totD={laporan:0,corrective:0,preventive:0,routine:0,request:0,improvement:0,project:0,lainnya:0};
+  (dRes.data||[]).forEach(function(d){
+    if (!Array.isArray(d.teknisi_ids) || d.teknisi_ids.indexOf(uid)===-1) return;
+    var wt=(d.work_type||'lainnya').toString().toLowerCase().trim();
+    if (WT_LIST.indexOf(wt)===-1) wt='lainnya';
+    totD.laporan++; totD[wt]++;
+  });
+  var jabTerakhir=''; for (var i=evs.length-1;i>=0;i--){ if (evs[i].jabatan){ jabTerakhir=evs[i].jabatan; break; } }
+  var kontraks=kRes.data||[];
+  var html='';
+  /* kartu identitas + kontrak */
+  html+='<div class="evv1-card"><div class="evv1-h">'+esc(u.name)+(jabTerakhir?' — '+esc(jabTerakhir):'')+'</div>';
+  if (kontraks.length){
+    html+='<label class="evv1-lbl">Riwayat kontrak ('+kontraks.length+')</label>' +
+      '<div class="evv1-scroll"><table class="evv1-tbl"><tr><th>Mulai</th><th>Hingga</th><th>Status</th><th>Catatan</th></tr>';
+    kontraks.forEach(function(c){
+      html+='<tr><td style="white-space:nowrap;">'+fmtTgl(c.mulai)+'</td><td style="white-space:nowrap;">'+fmtTgl(c.hingga)+'</td><td>'+kontrakBadge(c)+'</td><td>'+esc(c.catatan||'-')+'</td></tr>';
+    });
+    html+='</table></div>';
+  } else {
+    html+='<p class="evv1-info">Belum ada data kontrak — input pada menu Kontrak Anggota.</p>';
+  }
+  html+='</div>';
+  /* tren penilaian */
+  html+='<div class="evv1-card"><div class="evv1-h">Tren penilaian bulanan (4 aspek)</div>';
+  if (evs.length){
+    html+='<div class="evv1-scroll"><table class="evv1-tbl"><tr><th>Bulan</th><th>A1</th><th>A2</th><th>A3</th><th>A4</th><th>A5</th><th>Akhir</th><th>\u0394</th></tr>';
+    evs.forEach(function(e,idx){
+      var prev=idx>0?evs[idx-1]:null;
+      var dEl='-';
+      if (prev && e.skor_akhir!=null && prev.skor_akhir!=null){
+        var df=Math.round((e.skor_akhir-prev.skor_akhir)*100)/100;
+        dEl=(df>0?'+':'')+df;
+      }
+      html+='<tr><td style="white-space:nowrap;"><b>'+esc(periodeLabel(e.periode))+'</b></td>' +
+        '<td style="text-align:center;">'+(aspekSkorFromRecord(e,1)!=null?aspekSkorFromRecord(e,1):'-')+'</td><td style="text-align:center;">'+(aspekSkorFromRecord(e,2)!=null?aspekSkorFromRecord(e,2):'-')+'</td>' +
+        '<td style="text-align:center;">'+(aspekSkorFromRecord(e,3)!=null?aspekSkorFromRecord(e,3):'-')+'</td><td style="text-align:center;">'+(aspekSkorFromRecord(e,4)!=null?aspekSkorFromRecord(e,4):'-')+'</td>' +
+        '<td style="text-align:center;">'+(aspekSkorFromRecord(e,5)!=null?aspekSkorFromRecord(e,5):'-')+'</td>' +
+        '<td style="text-align:center;"><b>'+(e.skor_akhir!=null?e.skor_akhir:'-')+'</b></td>' +
+        '<td style="text-align:center;color:'+(dEl.indexOf('-')===0&&dEl!=='-'?'#dc2626':'#16a34a')+';">'+dEl+'</td></tr>';
+    });
+    html+='</table></div><p class="evv1-info">\u0394 = perubahan skor akhir dibanding bulan sebelumnya. A1-A5 = skor Aspek 1-5.</p>';
+  } else {
+    html+='<p class="evv1-info">Belum ada penilaian tersimpan.</p>';
+  }
+  html+='</div>';
+  /* presensi & laporan 12 bulan */
+  html+='<div class="evv1-card"><div class="evv1-h">Presensi &amp; laporan harian (12 bulan terakhir)</div>' +
+    '<div><span class="evv1-chip">Sakit '+tot.sakit+'x ('+tot.surat+' surat / '+(tot.sakit-tot.surat)+' tanpa)</span>' +
+    '<span class="evv1-chip">Ijin '+tot.ijin+'x</span><span class="evv1-chip">Tukar shift '+tot.shift+'x</span>' +
+    '<span class="evv1-chip">Tukar off '+tot.off+'x</span><span class="evv1-chip">Terlambat '+tot.telat+'x</span>' +
+    '<span class="evv1-chip">Laporan harian '+totD.laporan+'</span><span class="evv1-chip">Corrective '+totD.corrective+'</span>' +
+    '<span class="evv1-chip">Preventive '+totD.preventive+'</span><span class="evv1-chip">Routine '+totD.routine+'</span>' +
+    '<span class="evv1-chip">Request '+totD.request+'</span><span class="evv1-chip">Improvement '+totD.improvement+'</span>' +
+    '<span class="evv1-chip">Project '+totD.project+'</span></div></div>';
+  wrap.innerHTML=html;
+}
+
+/* ============================================================
+   PDF REKAP TIM (1 HALAMAN UNTUK GM)
+   ============================================================ */
+async function rekapTimPdf(m){
+  if (!headOk()){ toastErr('Hanya Head Teknisi yang dapat mencetak PDF ini'); return; }
+  var k=(m && m.querySelector('#evRBulan') && m.querySelector('#evRBulan').value)||monthNow();
+  var r=monthRange(k);
+  var eRes=await sb.from('evaluasi_teknisi').select('*').eq('periode',k);
+  var pRes=await sb.from('presensi_teknisi').select('*').gte('tanggal',shiftISO(r.awal,-62)).lte('tanggal',r.akhir);
+  var dRes=await sb.from('daily_reports').select('teknisi_ids,work_type').gte('date',r.awal).lte('date',r.akhir);
+  if (eRes.error||pRes.error||dRes.error){ toastErr('Gagal memuat data untuk PDF rekap tim'); return; }
+  var evals=(eRes.data||[]).slice().sort(function(a,b){ return (b.skor_akhir||0)-(a.skor_akhir||0); });
+  if (!evals.length){ toastErr('Belum ada penilaian tersimpan pada '+periodeLabel(k)+' - nilai dulu di menu Penilaian Bulanan.'); return; }
+  var pres={}; (pRes.data||[]).filter(function(p){ var b=p.tanggal_hingga||p.tanggal; return p.tanggal<=r.akhir && b>=r.awal; }).forEach(function(p){
+    var key=p.user_id||('nama:'+p.nama);
+    if (!pres[key]) pres[key]={sakit:0,surat:0,ijin:0,shift:0,off:0,telat:0};
+    if (p.jenis==='sakit'){ pres[key].sakit++; if (p.surat_dokter==='ada') pres[key].surat++; }
+    else if (p.jenis==='ijin') pres[key].ijin++;
+    else if (p.jenis==='tukar_shift') pres[key].shift++;
+    else if (p.jenis==='tukar_off') pres[key].off++;
+    else if (p.jenis==='terlambat') pres[key].telat++;
+  });
+  var daily={}; (dRes.data||[]).forEach(function(d){
+    if (!Array.isArray(d.teknisi_ids)) return;
+    var wt=(d.work_type||'lainnya').toString().toLowerCase().trim();
+    if (WT_LIST.indexOf(wt)===-1) wt='lainnya';
+    d.teknisi_ids.forEach(function(uid){
+      if (!daily[uid]) daily[uid]={corrective:0,preventive:0,routine:0,request:0,improvement:0,project:0,lainnya:0,laporan:0};
+      daily[uid][wt]++; daily[uid].laporan++;
+    });
+  });
+  openPdfPreview(buildRekapTimHtml(k, evals, pres, daily));
+}
+
+function buildRekapTimHtml(k, evals, pres, daily){
+  var NAVY='#1F2638', GOLD='#D4B038', ABUT='#C7CFD9';
+  var ttd=getTtd();
+  var noForm='EVAL-TIM/'+String(k).replace('-','')+'/MIDPOINT';
+  var namaFile='REKAP_TIM_TEKNISI_'+String(k).replace('-','_');
+  var avgTim='-';
+  if (evals.length){
+    var jumlah=0; evals.forEach(function(e){ jumlah+=(e.skor_akhir||0); });
+    avgTim=(jumlah/evals.length).toFixed(2);
+  }
+  var band=function(tipis){
+    if (tipis){
+      return '<div style="background:'+NAVY+';border-bottom:3px solid '+GOLD+';padding:7px 14px;display:flex;justify-content:space-between;align-items:center;">' +
+        '<div style="color:'+GOLD+';font-weight:bold;font-size:9.5pt;">MIDPOINT SQUARE BUILDING <span style="color:#fff;">&mdash; REKAP BULANAN TEKNISI</span></div>' +
+        '<div style="color:'+ABUT+';font-size:8pt;">No. Form <span style="color:#fff;font-weight:bold;">'+esc(noForm)+'</span></div></div>';
+    }
+    return '<div style="background:'+NAVY+';border-bottom:3px solid '+GOLD+';padding:16px 18px 14px;display:flex;justify-content:space-between;align-items:flex-start;">' +
+      '<div>' +
+        '<div style="color:'+GOLD+';font-weight:bold;font-size:15pt;">MIDPOINT SQUARE BUILDING</div>' +
+        '<div style="color:#fff;font-weight:bold;font-size:12pt;margin-top:2px;">REKAP PENILAIAN BULANAN TEKNISI</div>' +
+        '<div style="color:'+ABUT+';font-size:8.5pt;margin-top:3px;">Ringkasan Kinerja Tim — untuk General Manager</div>' +
+      '</div>' +
+      '<div style="text-align:right;color:'+ABUT+';font-size:8pt;padding-top:2px;">No. Form<br><span style="color:#fff;font-weight:bold;font-size:11pt;">'+esc(noForm)+'</span></div>' +
+    '</div>';
+  };
+  var html='<div class="evv1-scroll" style="margin-top:10px;">' +
+    '<table class="rt"><tr><th style="width:4%;">No</th><th style="width:14%;">Nama</th><th style="width:11%;">Jabatan</th>' +
+    '<th>Sakit</th><th>Ijin</th><th>Shift</th><th>Off</th><th>Telat</th><th>Lap</th><th>Corr</th><th>Prev</th><th>Rout</th><th>Req</th><th>Impr</th><th>Proj</th><th>Skor</th><th style="width:12%;">Predikat</th></tr>';
+  evals.forEach(function(e,i){
+    var pk=e.user_id||('nama:'+e.nama);
+    var p=pres[pk]||{sakit:0,ijin:0,shift:0,off:0,telat:0};
+    var d=daily[e.user_id]||{corrective:0,preventive:0,routine:0,request:0,improvement:0,project:0,laporan:0};
+    html+='<tr><td style="text-align:center;">'+(i+1)+'</td><td><b>'+esc(e.nama)+'</b></td><td>'+esc(e.jabatan||'-')+'</td>' +
+      '<td style="text-align:center;">'+p.sakit+'</td><td style="text-align:center;">'+p.ijin+'</td><td style="text-align:center;">'+p.shift+'</td><td style="text-align:center;">'+p.off+'</td><td style="text-align:center;">'+p.telat+'</td>' +
+      '<td style="text-align:center;">'+d.laporan+'</td><td style="text-align:center;">'+d.corrective+'</td><td style="text-align:center;">'+d.preventive+'</td><td style="text-align:center;">'+d.routine+'</td><td style="text-align:center;">'+d.request+'</td><td style="text-align:center;">'+d.improvement+'</td><td style="text-align:center;">'+d.project+'</td>' +
+      '<td style="text-align:center;"><b>'+(e.skor_akhir!=null?e.skor_akhir:'-')+'</b></td>' +
+      '<td>'+esc(e.predikat||'-')+'</td></tr>';
+  });
+  html+='<tr class="akhir"><td colspan="15">Rata-rata skor tim</td><td style="text-align:center;">'+avgTim+'</td><td>'+esc(predikatOf(parseFloat(avgTim)))+'</td></tr>';
+  html+='</table></div>' +
+    '<p style="font-size:9pt;color:#333;margin:8px 0 0;">Sumber data: Presensi Anggota (Sakit/Ijin/Shift/Off/Telat) dan laporan harian (Lap/Corr/Prev/Rout/Req/Impr/Proj) periode '+esc(periodeLabel(k))+'. Penilaian KPI 5 aspek skala 1-5 oleh Head Teknisi; rincian per anggota pada laporan evaluasi individual terlampir.</p>';
+  return '<!doctype html><html><head><meta charset="utf-8"><title>'+esc(namaFile)+'</title><style>' +
+    '@page{size:A4 landscape;margin:12mm 12mm;}' +
+    'body{font-family:Arial,Helvetica,sans-serif;color:#111;font-size:10pt;line-height:1.5;margin:0;}' +
+    'h1{font-size:13pt;text-align:center;margin:14px 0 12px;letter-spacing:0.3px;}' +
+    'table.rt{width:100%;border-collapse:collapse;font-size:8.5pt;}' +
+    '.rt th{background:'+NAVY+';color:#fff;border:1px solid #666;padding:5px 4px;text-align:center;}' +
+    '.rt td{border:1px solid #666;padding:5px 4px;vertical-align:top;}' +
+    '.rt tr.akhir td{background:'+NAVY+';color:#fff;font-weight:bold;}' +
+    '.footer{border-top:1px solid #999;margin-top:16px;padding-top:4px;font-size:8.5pt;color:#555;display:flex;justify-content:space-between;}' +
+    '.ttd{table-layout:fixed;margin-top:20px;}' +
+    '.ttd th{border:1px solid #b9c0cc;background:#eef1f6;color:#1F2638;padding:6px 8px;font-size:9.8pt;text-align:center;}' +
+    '.ttd td{border:1px solid #b9c0cc;padding:10px 8px 12px;vertical-align:top;text-align:center;}' +
+    '.ttd .sp{height:46px;}' +
+    '.ttd .nm{display:inline-block;min-width:150px;border-bottom:1.2px solid #111;padding:0 10px 1px;font-size:10pt;font-weight:bold;}' +
+    PDF_TAMBAH_CSS +
+    '</style><scr'+'ipt>'+PDF_PAGE_JS+'</scr'+'ipt></head><body>' +
+    pdfToolbar(namaFile, 'l') +
+    band() +
+    '<h1>Rekap Penilaian Bulanan Teknisi — '+esc(periodeLabel(k))+'</h1>' +
+    '<table class="rt" style="margin-bottom:8px;">' +
+      '<tr><td style="width:18%;background:#eef1f6;font-weight:bold;color:'+NAVY+';">Periode</td><td style="width:32%;">'+esc(periodeLabel(k))+'</td>' +
+      '<td style="width:18%;background:#eef1f6;font-weight:bold;color:'+NAVY+';">Jumlah dinilai</td><td style="width:32%;">'+evals.length+' anggota</td></tr>' +
+      '<tr><td style="background:#eef1f6;font-weight:bold;color:'+NAVY+';">Rata-rata skor tim</td><td>'+avgTim+' (skala 1-5)</td>' +
+      '<td style="background:#eef1f6;font-weight:bold;color:'+NAVY+';">Disusun oleh</td><td>Head Teknisi'+(ttd.head?' — '+esc(ttd.head):'')+'</td></tr>' +
+    '</table>' +
+    html +
+    '<table class="ttd"><tr>' +
+      '<th>Disusun &amp; Dilaporkan Oleh:<span style="display:block;font-weight:normal;font-size:8.8pt;color:#333;margin-top:1px;">Head Teknisi Midpoint Square</span></th>' +
+      '<th>Mengetahui:<span style="display:block;font-weight:normal;font-size:8.8pt;color:#333;margin-top:1px;">SIC Midpoint Square (MP) &bull; paraf</span></th>' +
+      '<th>Mengetahui:<span style="display:block;font-weight:normal;font-size:8.8pt;color:#333;margin-top:1px;">SIC Dominion &bull; paraf</span></th>' +
+    '</tr><tr>' +
+      '<td><div class="sp"></div><div class="nm">'+(ttd.head?esc(ttd.head):'( ............................ )')+'</div></td>' +
+      '<td><div class="sp"></div><div class="nm" style="min-width:96px;">( ............................ )</div></td>' +
+      '<td><div class="sp"></div><div class="nm" style="min-width:96px;">( ............................ )</div></td>' +
+    '</tr></table>' +
+    '<div class="footer"><span>Rekap Penilaian Bulanan Teknisi — Midpoint Square Building</span><span>Halaman 1 dari 1</span></div>' +
+    '</body></html>';
+}
+
+/* ============================================================
+   PDF EVALUASI (2 HALAMAN, SESUAI DOKUMEN EVALUASI BULANAN)
+   ============================================================ */
+/* ---------- infrastruktur PDF v2 ---------- */
+var PDF_TAMBAH_CSS =
+  '*,*::before,*::after{-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important;}' +
+  '.pdftools{position:fixed;top:0;left:0;right:0;z-index:99;background:#1F2638;border-bottom:3px solid #D4B038;padding:9px 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-family:Arial,Helvetica,sans-serif;}' +
+  '.pdftools b{color:#D4B038;font-size:11pt;margin-right:auto;}' +
+  '.pdftools button{background:#D4B038;color:#1F2638;border:none;border-radius:8px;padding:8px 16px;font-weight:bold;font-size:10.5pt;cursor:pointer;}' +
+  '.pdftools button.tutup{background:#fff;color:#1F2638;}' +
+  '.pdftools #pdfstatus{font-size:8.5pt;color:#fff;max-width:230px;}' +
+  '.pdftools .fn{color:#C7CFD9;font-size:8.5pt;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+  'tr{page-break-inside:avoid;}' +
+  'body{padding-top:56px;}' +
+  '@media print{.pdftools{display:none !important;}body{padding-top:0;}}';
+
+/* ---------- download PDF sungguhan (bukan print dialog) ---------- */
+/* Masalah lama: di Chrome Android, window.print() pada halaman hasil window.open()
+   sering tidak membuka dialog apa pun. Solusi: buat file .pdf asli via html2pdf.js
+   lalu unduh langsung dengan <a download> - muncul di notifikasi/folder Download. */
+function __pdfMuatLib(){
+  var urls=[
+    'https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js',
+    'https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js'
+  ];
+  var i=0;
+  (function next(){
+    if (i>=urls.length) return;
+    var s=document.createElement('script');
+    s.src=urls[i++];
+    s.onerror=next;
+    document.head.appendChild(s);
+  })();
+}
+function __pdfUnduh(btn){
+  var st=document.getElementById('pdfstatus');
+  function say(m,ok){ if(st){ st.textContent=m; st.style.color=ok?'#9FE09F':'#FFB4B4'; } }
+  function pulih(){
+    var tools=document.querySelector('.pdftools');
+    if (tools) tools.style.display='';
+    document.body.style.paddingTop='';
+    btn.disabled=false; btn.textContent='Download PDF'; btn.dataset.busy='';
+  }
+  if (btn.dataset.busy==='1') return;
+  btn.dataset.busy='1'; btn.disabled=true; btn.textContent='Menyiapkan...';
+  if (!window.html2pdf){
+    say('Memuat modul PDF (hanya sekali di awal)...', true);
+    __pdfMuatLib();
+    var n=0;
+    var iv=setInterval(function(){
+      if (window.html2pdf){ clearInterval(iv); btn.dataset.busy=''; __pdfUnduh(btn); }
+      else if (++n>60){
+        clearInterval(iv); pulih();
+        say('Gagal memuat modul PDF (cek internet). Pakai tombol Print > Save as PDF.', false);
+      }
+    }, 250);
+    return;
+  }
+  say('Menyiapkan file PDF...', true);
+  var tools=document.querySelector('.pdftools');
+  if (tools) tools.style.display='none';
+  document.body.style.paddingTop='0';
+  var opt={
+    margin:[12,12,12,12],
+    filename:(window.__PDF_NAMA||'dokumen')+'.pdf',
+    image:{type:'jpeg', quality:0.96},
+    html2canvas:{scale:2, useCORS:true, backgroundColor:'#ffffff'},
+    jsPDF:{unit:'mm', format:'a4', orientation:(window.__PDF_ORIENT==='l')?'landscape':'portrait'},
+    pagebreak:{mode:['css','legacy'], avoid:'tr'}
+  };
+  html2pdf().set(opt).from(document.body).outputPdf('blob').then(function(blob){
+    var url=URL.createObjectURL(blob);
+    var a=document.createElement('a');
+    a.href=url; a.download=opt.filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 10000);
+    pulih();
+    say('Tersimpan! Cek folder Download / notifikasi HP.', true);
+  }).catch(function(err){
+    pulih();
+    say('Gagal membuat PDF ('+((err&&err.message)||err)+'). Pakai Print > Save as PDF.', false);
+  });
+}
+var PDF_PAGE_JS='var __pdfMuatLib='+__pdfMuatLib.toString()+';var unduhPdf='+__pdfUnduh.toString()+';';
+function pdfToolbar(namaFile, orientasi){
+  var aman=String(namaFile).replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+  return '<div class="pdftools"><b>Preview PDF</b><span class="fn">'+esc(namaFile)+'.pdf</span>' +
+    '<span id="pdfstatus"></span>' +
+    '<button onclick="unduhPdf(this)">Download PDF</button>' +
+    '<button class="tutup" onclick="window.print()">Print</button>' +
+    '<button class="tutup" onclick="window.close()">Tutup</button></div>' +
+    '<scr'+'ipt>window.__PDF_NAMA=\''+aman+'\';window.__PDF_ORIENT=\''+(orientasi==='l'?'l':'p')+'\';</scr'+'ipt>';
+}
+function openPdfPreview(html){
+  var w=window.open('','_blank');
+  if (!w){ toastErr('Pop-up diblokir browser. Izinkan pop-up untuk situs ini di pengaturan browser.'); return; }
+  w.document.write(html); w.document.close(); w.focus();
+}
+
+function cetakEvalPdf(rec){
+  if (!headOk()){ toastErr('Hanya Head Teknisi yang dapat mencetak PDF ini'); return; }
+  var ttd=getTtd();
+  var rec2={}; for (var kk in rec) rec2[kk]=rec[kk];
+  rec2.head_nama=ttd.head; rec2.sic_mp=ttd.sicMp; rec2.sic_dominion=ttd.sicDominion;
+  var html=buildEvalPdfHtml(rec2);
+  openPdfPreview(html);
+}
+
+function buildEvalPdfHtml(e){
+  var subSkor=subSkorOf(e);
+  var nama=String(e.nama||'');
+  var judul='LAPORAN_EVALUASI_'+nama.replace(/\s+/g,'_')+'_'+e.periode;
+  var noForm='EVAL/'+e.periode.replace('-','')+'/'+nama.replace(/\s+/g,'').toUpperCase();
+  var NAVY='#1F2638', GOLD='#D4B038', ABUT='#C7CFD9';
+  var TINT={'#dc2626':'#fde8e8','#d97706':'#fdf3d7','#0ea5e9':'#e0f2fe','#16a34a':'#dcfce7'};
+  var band=function(tipis){
+    if (tipis){
+      return '<div style="background:'+NAVY+';border-bottom:3px solid '+GOLD+';padding:7px 14px;display:flex;justify-content:space-between;align-items:center;white-space:nowrap;">' +
+        '<div style="color:'+GOLD+';font-weight:bold;font-size:8.6pt;">MIDPOINT SQUARE BUILDING <span style="color:#fff;">&mdash; LAPORAN EVALUASI KINERJA BULANAN TEKNISI</span></div>' +
+        '<div style="color:'+ABUT+';font-size:8pt;">No. Form <span style="color:#fff;font-weight:bold;">'+esc(noForm)+'</span></div></div>';
+    }
+    return '<div style="background:'+NAVY+';border-bottom:3px solid '+GOLD+';padding:8px 14px 7px;display:flex;justify-content:space-between;align-items:center;">' +
+      '<div>' +
+        '<div style="color:'+GOLD+';font-weight:bold;font-size:13pt;">MIDPOINT SQUARE BUILDING</div>' +
+        '<div style="color:#fff;font-weight:bold;font-size:10.5pt;margin-top:1px;">LAPORAN EVALUASI KINERJA BULANAN TEKNISI</div>' +
+      '</div>' +
+      '<div style="text-align:right;color:'+ABUT+';font-size:8pt;">No. Form<br><span style="color:#fff;font-weight:bold;font-size:10pt;">'+esc(noForm)+'</span></div>' +
+    '</div>';
+  };
+  var ttdHead=function(l1, l2){
+    return '<th>'+l1+'<span style="display:block;font-weight:normal;font-size:8.8pt;color:#333;margin-top:1px;">'+l2+'</span></th>';
+  };
+  var ttdCell=function(nm, paraf){
+    return '<td'+(paraf?' class="pf"':'')+'>' +
+      '<div class="sp"></div>' +
+      '<div class="nm">'+(nm?esc(nm):'( ............................ )')+'</div>' +
+    '</td>';
+  };
+  var num=function(s){ s=Number(s); return isNaN(s)?null:Math.round(s*100)/100; };
+  var skorCell=function(s, hitam){
+    var v=num(s);
+    if (v==null) return '<td class="c">-</td>';
+    if (hitam) return '<td class="c">'+v+'</td>';
+    var c=skorWarna(v);
+    return '<td class="c"><span class="bdg" style="color:'+c+';background:'+(TINT[c]||'#f1f5f9')+';">'+v+'</span></td>';
+  };
+  var predCell=function(s, emas, hitam){
+    var v=num(s);
+    if (v==null) return '<td class="pk" style="color:#94a3b8;">-</td>';
+    var p=predikatOf(v);
+    return '<td class="pk" style="color:'+(hitam?'#111':(emas?GOLD:predikatWarna(p)))+';">'+p+'</td>';
+  };
+  var dasar='Evaluasi bulanan ini disusun oleh Head Teknisi Midpoint Square Building berdasarkan pencatatan operasional harian, data laporan kerja, catatan kehadiran, serta kepatuhan terhadap aturan kerja yang berlaku. Penilaian menggunakan skala KPI 1-5 (1 = Sangat Kurang, 2 = Kurang, 3 = Cukup/Standar, 4 = Baik, 5 = Sangat Baik); skor tiap aspek dihitung otomatis dari rata-rata poin sub-penilaiannya, dengan rincian lengkap pada Halaman 1.';
+  var lg='<span class="lg">Skala: <b>1</b> Sangat Kurang \u00b7 <b>2</b> Kurang \u00b7 <b>3</b> Cukup/Standar \u00b7 <b>4</b> Baik \u00b7 <b>5</b> Sangat Baik \u2014 warna hanya pada Nilai Rata-rata Aspek</span>';
+  var det=ASP.map(function(as){
+    var sub=(subSkor||{})['a'+as.n]||null;
+    var rows=SUBS[as.n].map(function(sd){
+      var v=(sub&&sub[sd[0]]!=null)?Number(sub[sd[0]]):null;
+      return '<tr><td class="kd"><b>'+as.n+'.'+sd[0]+'</b></td><td class="sd">'+esc(sd[1])+'</td>'+skorCell(v,true)+predCell(v,false,true)+'</tr>';
+    }).join('');
+    var av=num(aspekSkorFromRecord(e,as.n));
+    return '<table class="adet">' +
+      '<colgroup><col style="width:8%"><col style="width:63%"><col style="width:11%"><col style="width:18%"></colgroup>' +
+      '<tr class="ah"><td colspan="4">ASPEK '+as.n+' \u2014 '+esc(as.short).toUpperCase()+'</td></tr>' +
+      '<tr class="sh"><td style="text-align:center;">Kode</td><td>Uraian Sub-Penilaian</td><td style="text-align:center;">Nilai</td><td style="text-align:center;">Keterangan</td></tr>' +
+      rows +
+      '<tr class="avg"><td colspan="2">Nilai Rata-rata Aspek '+as.n+'</td>'+skorCell(av)+predCell(av)+'</tr>' +
+    '</table>';
+  }).join('');
+  var nilaiTable='<table class="nilai">' +
+    '<colgroup><col style="width:52%"><col style="width:16%"><col style="width:32%"></colgroup>' +
+    '<tr><th style="text-align:left;">Aspek Evaluasi</th><th>Nilai (1-5)</th><th>Predikat</th></tr>' +
+    ASP.map(function(as){
+      var s=aspekSkorFromRecord(e,as.n);
+      return '<tr><td class="k"><b>'+as.n+'.</b> '+esc(as.short)+'</td>'+skorCell(s)+predCell(s)+'</tr>';
+    }).join('') +
+    '<tr class="akhir"><td style="text-align:left;">Nilai / Skor Akhir Bulanan</td><td>'+(e.skor_akhir!=null?e.skor_akhir:'-')+'</td><td style="color:'+GOLD+';">'+esc(e.predikat||'-')+'</td></tr>' +
+  '</table>';
+  return '<!doctype html><html><head><meta charset="utf-8"><title>'+esc(judul)+'</title><style>' +
+    '@page{size:A4;margin:11mm 10mm;}' +
+    'body{font-family:Arial,Helvetica,sans-serif;color:#111;font-size:10pt;line-height:1.45;margin:0;}' +
+    'table{width:100%;border-collapse:collapse;}' +
+    '.ttl{font-size:11.5pt;font-weight:bold;text-align:center;color:'+NAVY+';margin:3px 0 2px;letter-spacing:0.2px;}' +
+    '.info{table-layout:fixed;}' +
+    '.info td{border:1px solid #b9c0cc;padding:2.5px 8px;font-size:9.1pt;vertical-align:middle;}' +
+    '.info td.lb{background:#eef1f6;font-weight:bold;color:'+NAVY+';white-space:nowrap;}' +
+    '.jh{background:'+NAVY+';color:#fff;padding:3px 9px;font-size:9pt;font-weight:bold;margin-top:6px;display:flex;justify-content:space-between;align-items:center;letter-spacing:0.2px;}' +
+    '.jh .lg{font-weight:normal;font-size:7.2pt;color:'+ABUT+';text-align:right;}' +
+    '.jh .lg b{font-size:7.6pt;}' +
+    '.adet{table-layout:fixed;}' +
+    '.adet td{border:1px solid #b9c0cc;padding:1.3px 7px;font-size:7.6pt;line-height:1.22;vertical-align:middle;}' +
+    '.adet tr.ah td{background:#2A3A58;color:#fff;font-weight:bold;padding:2.5px 8px;font-size:8.3pt;letter-spacing:0.3px;border-color:'+NAVY+';}' +
+    '.adet tr.sh td{background:#eef1f6;color:'+NAVY+';font-weight:bold;font-size:7.3pt;padding:1.2px 7px;}' +
+    '.adet td.kd{text-align:center;font-weight:bold;color:'+NAVY+';}' +
+    '.adet td.c{text-align:center;font-weight:bold;font-size:8.2pt;padding:1.6px 4px;}' +
+    '.adet td.pk{text-align:center;font-weight:bold;font-size:7.6pt;}' +
+    '.adet tr.avg td{background:#f2f5fa;font-weight:bold;color:'+NAVY+';}' +
+    '.bdg{display:inline-block;min-width:16px;padding:0 6px;border-radius:8px;font-size:8.1pt;line-height:1.15;}' +
+    'h2{font-size:11pt;margin:10px 0 4px;color:'+NAVY+';border-bottom:2px solid '+GOLD+';padding-bottom:2px;}' +
+    '.dasar{font-size:8.7pt;color:#333;margin:4px 0 8px;text-align:justify;line-height:1.45;}' +
+    '.nilai th,.nilai td{border:1px solid #666;padding:4.5px 8px;vertical-align:middle;font-size:9.4pt;text-align:center;}' +
+    '.nilai th{background:'+NAVY+';color:#fff;}' +
+    '.nilai td.k{text-align:left;}' +
+    '.nilai tr.akhir td{background:'+NAVY+';color:#fff;font-weight:bold;}' +
+    '.box{border:1px solid #666;border-radius:6px;padding:7px 10px;margin:7px 0;font-size:9.4pt;}' +
+    '.footer{border-top:1px solid #999;margin-top:5px;padding-top:3px;font-size:8pt;color:#555;display:flex;justify-content:space-between;}' +
+    '.page2{page-break-before:always;}' +
+    '.nb{page-break-inside:avoid;}' +
+    '.ttd{table-layout:fixed;margin-top:10px;}' +
+    '.ttd th{border:1px solid #b9c0cc;background:#eef1f6;color:'+NAVY+';padding:5px 8px;font-size:9.4pt;text-align:center;}' +
+    '.ttd td{border:1px solid #b9c0cc;padding:8px 8px 10px;vertical-align:top;text-align:center;}' +
+    '.ttd .sp{height:44px;}' +
+    '.ttd .nm{display:inline-block;min-width:150px;border-bottom:1.2px solid #111;padding:0 10px 1px;font-size:9.6pt;font-weight:bold;}' +
+    '.ttd .pf .nm{min-width:96px;}' +
+    PDF_TAMBAH_CSS +
+    '</style><scr'+'ipt>'+PDF_PAGE_JS+'</scr'+'ipt></head><body>' +
+    pdfToolbar(judul, 'p') +
+    band() +
+    '<div class="ttl">Laporan Hasil Evaluasi Bulanan Teknisi '+esc(nama)+'</div>' +
+    '<table class="info">' +
+      '<tr><td class="lb" style="width:16%;">Kepada</td><td style="width:36%;">General Manager</td><td class="lb" style="width:17%;">Periode Evaluasi</td><td style="width:31%;">'+esc(periodeLabel(e.periode))+'</td></tr>' +
+      '<tr><td class="lb">Dari</td><td>Head Teknisi</td><td class="lb">Jabatan</td><td>'+esc(e.jabatan||'-')+'</td></tr>' +
+      '<tr><td class="lb">Nama Teknisi</td><td>'+esc(nama)+'</td><td class="lb">Periode Kontrak</td><td>'+esc(e.periode_kontrak||'-')+'</td></tr>' +
+    '</table>' +
+    '<div class="jh"><span>RINCIAN PENILAIAN SUB-ITEM (1.A s.d. 5.D)</span>'+lg+'</div>' +
+    det +
+    '<div class="footer"><span>Laporan Hasil Evaluasi Bulanan Teknisi '+esc(nama)+' \u2014 Midpoint Square Building</span><span>Halaman 1 dari 2</span></div>' +
+    '<div class="page2">' +
+      band(true) +
+      '<h2>Ringkasan Penilaian Per Aspek</h2>' +
+      '<p class="dasar">'+dasar+'</p>' +
+      nilaiTable +
+      '<h2>Catatan Resmi &amp; Tindak Lanjut</h2>' +
+      '<div class="box"><b>Catatan Resmi Head Teknisi:</b><br>'+esc(e.catatan_resmi||'-')+'</div>' +
+      '<div class="box"><b>Rekomendasi / Tindak Lanjut Bulan Berikutnya:</b><br>'+esc(e.rekomendasi||'-')+'</div>' +
+      '<div class="nb"><table class="ttd"><tr>' +
+        ttdHead('Disusun &amp; Dilaporkan Oleh:','Head Teknisi Midpoint Square') +
+        ttdHead('Mengetahui:','SIC Midpoint Square (MP) &bull; paraf') +
+        ttdHead('Mengetahui:','SIC Dominion &bull; paraf') +
+      '</tr><tr>' +
+        ttdCell(e.head_nama, false) + ttdCell(e.sic_mp, true) + ttdCell(e.sic_dominion, true) +
+      '</tr></table></div>' +
+      '<div class="footer"><span>Laporan Hasil Evaluasi Bulanan Teknisi '+esc(nama)+' \u2014 Midpoint Square Building</span><span>Halaman 2 dari 2</span></div>' +
+    '</div>' +
+    '</body></html>';
+}
+
+/* ---------- diagnosa ---------- */
+try{
+  window.__EVALUASI_CEK = function(){
+    return { versi:'v3', menuTerpasang: !!document.getElementById('menuEvalPresensi'),
+      role: (window.currentUser&&window.currentUser.role)||null,
+      anggota: (evUsers||[]).length,
+      tabel:['presensi_teknisi','evaluasi_teknisi','kontrak_teknisi'] };
+  };
+}catch(e){}
+
+log('v3 aktif - Penilaian 5 aspek + uraian sub-item (1.A s.d. 5.D) + Presensi + Rekap + Riwayat + Kontrak + PDF Download (head only); jalankan evaluasi_v3_sql.sql; cek __EVALUASI_CEK()');
+})();
+</script>
+<!-- ============ AKHIR [EVALUASI] v3 ============ -->
+
 
 </body>
 </html>
